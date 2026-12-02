@@ -1,8 +1,0 @@
-IniReader.ReadsTrimmedValuesAndTypes 1 0.0018727
-IniReader.RejectsDuplicateKeys 1 0.00287848
-IniReader.RejectsMalformedEntries 1 0.00340988
-ServerConfig.LoadsDatabasePathAndPort 1 0.00152025
-ServerConfig.RejectsEmptyDatabasePath 1 0.00300646
-ServerConfig.RejectsPortsOutsideValidRange 1 0.00175749
-ServerConfig.AcceptsLargestValidPort 1 0.00195928
----
