@@ -1,0 +1,12 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/ctw04964/personal/isep2/cslab/server/build/cmake_install.cmake",
+		"/home/ctw04964/personal/isep2/cslab/server/build/external/spdlog/cmake_install.cmake",
+		"/home/ctw04964/personal/isep2/cslab/server/build/external/googletest/cmake_install.cmake",
+		"/home/ctw04964/personal/isep2/cslab/server/build/external/googletest/googletest/cmake_install.cmake",
+		"/home/ctw04964/personal/isep2/cslab/server/build/config/cmake_install.cmake",
+		"/home/ctw04964/personal/isep2/cslab/server/build/daemon/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

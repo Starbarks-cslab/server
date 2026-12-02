@@ -1,0 +1,12 @@
+[submodule "external/spdlog"]
+	path = external/spdlog
+	url = https://github.com/gabime/spdlog
+[submodule "external/googletest"]
+	path = external/googletest
+	url = https://github.com/google/googletest.git
+[submodule "external/sqlite"]
+	path = external/sqlite
+	url = https://github.com/azadkuh/sqlite-amalgamation.git
+[submodule "external/mosquitto"]
+	path = external/mosquitto
+	url = https://github.com/eclipse-mosquitto/mosquitto.git

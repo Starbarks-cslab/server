@@ -1,0 +1,43 @@
+#include "server_config.h"
+
+#include <gtest/gtest.h>
+
+#include <fstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+std::string write_ini(const std::string& name, const std::string& database_path,
+                      const std::string& port) {
+    const std::string path = testing::TempDir() + name;
+    std::ofstream out(path);
+    out << "[database]\npath = " << database_path << "\n"
+        << "[server]\nport = " << port << "\n";
+    return path;
+}
+
+}  // namespace
+
+TEST(ServerConfig, LoadsDatabasePathAndPort) {
+    const ServerConfig config = load_server_config(write_ini("valid_server.ini", "users.sqlite3", "18080"));
+
+    EXPECT_EQ(config.database_path, "users.sqlite3");
+    EXPECT_EQ(config.port, 18080);
+}
+
+TEST(ServerConfig, RejectsEmptyDatabasePath) {
+    EXPECT_THROW(load_server_config(write_ini("empty_database_path.ini", "", "18080")), std::invalid_argument);
+}
+
+TEST(ServerConfig, RejectsPortsOutsideValidRange) {
+    EXPECT_THROW(load_server_config(write_ini("zero_port.ini", "users.sqlite3", "0")), std::invalid_argument);
+    EXPECT_THROW(load_server_config(write_ini("negative_port.ini", "users.sqlite3", "-1")), std::invalid_argument);
+    EXPECT_THROW(load_server_config(write_ini("large_port.ini", "users.sqlite3", "65537")), std::invalid_argument);
+}
+
+TEST(ServerConfig, AcceptsLargestValidPort) {
+    const ServerConfig config = load_server_config(write_ini("max_port.ini", "users.sqlite3", "65535"));
+
+    EXPECT_EQ(config.port, 65535);
+}

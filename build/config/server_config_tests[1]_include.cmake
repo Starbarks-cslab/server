@@ -1,0 +1,5 @@
+if(EXISTS "/home/ctw04964/personal/isep2/cslab/server/build/config/server_config_tests[1]_tests.cmake")
+  include("/home/ctw04964/personal/isep2/cslab/server/build/config/server_config_tests[1]_tests.cmake")
+else()
+  add_test(server_config_tests_NOT_BUILT server_config_tests_NOT_BUILT)
+endif()

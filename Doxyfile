@@ -1,0 +1,16 @@
+PROJECT_NAME           = "Authentication server"
+PROJECT_BRIEF          = "Server to authenticate users"
+OUTPUT_DIRECTORY       = doxygen
+INPUT                  = ../README.md daemon
+RECURSIVE              = YES
+FILE_PATTERNS          = *.h *.cpp *.ino *.md
+EXTENSION_MAPPING      = ino=C++
+EXCLUDE_PATTERNS       = */tests/* *_test.cpp
+USE_MDFILE_AS_MAINPAGE  = ../README.md
+EXTRACT_ALL            = YES
+EXTRACT_ANON_NSPACES    = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+HAVE_DOT               = NO
+QUIET                  = YES

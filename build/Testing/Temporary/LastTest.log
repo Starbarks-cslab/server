@@ -1,0 +1,192 @@
+Start testing: Dec 02 17:06 GMT
+----------------------------------------------------------
+1/7 Testing: IniReader.ReadsTrimmedValuesAndTypes
+1/7 Test: IniReader.ReadsTrimmedValuesAndTypes
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=IniReader.ReadsTrimmedValuesAndTypes" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"IniReader.ReadsTrimmedValuesAndTypes" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = IniReader.ReadsTrimmedValuesAndTypes
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from IniReader
+[ RUN      ] IniReader.ReadsTrimmedValuesAndTypes
+[       OK ] IniReader.ReadsTrimmedValuesAndTypes (0 ms)
+[----------] 1 test from IniReader (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"IniReader.ReadsTrimmedValuesAndTypes" end time: Dec 02 17:06 GMT
+"IniReader.ReadsTrimmedValuesAndTypes" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/7 Testing: IniReader.RejectsDuplicateKeys
+2/7 Test: IniReader.RejectsDuplicateKeys
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=IniReader.RejectsDuplicateKeys" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"IniReader.RejectsDuplicateKeys" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = IniReader.RejectsDuplicateKeys
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from IniReader
+[ RUN      ] IniReader.RejectsDuplicateKeys
+[       OK ] IniReader.RejectsDuplicateKeys (0 ms)
+[----------] 1 test from IniReader (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"IniReader.RejectsDuplicateKeys" end time: Dec 02 17:06 GMT
+"IniReader.RejectsDuplicateKeys" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/7 Testing: IniReader.RejectsMalformedEntries
+3/7 Test: IniReader.RejectsMalformedEntries
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=IniReader.RejectsMalformedEntries" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"IniReader.RejectsMalformedEntries" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = IniReader.RejectsMalformedEntries
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from IniReader
+[ RUN      ] IniReader.RejectsMalformedEntries
+[       OK ] IniReader.RejectsMalformedEntries (0 ms)
+[----------] 1 test from IniReader (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"IniReader.RejectsMalformedEntries" end time: Dec 02 17:06 GMT
+"IniReader.RejectsMalformedEntries" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/7 Testing: ServerConfig.LoadsDatabasePathAndPort
+4/7 Test: ServerConfig.LoadsDatabasePathAndPort
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=ServerConfig.LoadsDatabasePathAndPort" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"ServerConfig.LoadsDatabasePathAndPort" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = ServerConfig.LoadsDatabasePathAndPort
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from ServerConfig
+[ RUN      ] ServerConfig.LoadsDatabasePathAndPort
+[       OK ] ServerConfig.LoadsDatabasePathAndPort (0 ms)
+[----------] 1 test from ServerConfig (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"ServerConfig.LoadsDatabasePathAndPort" end time: Dec 02 17:06 GMT
+"ServerConfig.LoadsDatabasePathAndPort" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/7 Testing: ServerConfig.RejectsEmptyDatabasePath
+5/7 Test: ServerConfig.RejectsEmptyDatabasePath
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=ServerConfig.RejectsEmptyDatabasePath" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"ServerConfig.RejectsEmptyDatabasePath" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = ServerConfig.RejectsEmptyDatabasePath
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from ServerConfig
+[ RUN      ] ServerConfig.RejectsEmptyDatabasePath
+[       OK ] ServerConfig.RejectsEmptyDatabasePath (0 ms)
+[----------] 1 test from ServerConfig (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"ServerConfig.RejectsEmptyDatabasePath" end time: Dec 02 17:06 GMT
+"ServerConfig.RejectsEmptyDatabasePath" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/7 Testing: ServerConfig.RejectsPortsOutsideValidRange
+6/7 Test: ServerConfig.RejectsPortsOutsideValidRange
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=ServerConfig.RejectsPortsOutsideValidRange" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"ServerConfig.RejectsPortsOutsideValidRange" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = ServerConfig.RejectsPortsOutsideValidRange
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from ServerConfig
+[ RUN      ] ServerConfig.RejectsPortsOutsideValidRange
+[       OK ] ServerConfig.RejectsPortsOutsideValidRange (0 ms)
+[----------] 1 test from ServerConfig (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"ServerConfig.RejectsPortsOutsideValidRange" end time: Dec 02 17:06 GMT
+"ServerConfig.RejectsPortsOutsideValidRange" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/7 Testing: ServerConfig.AcceptsLargestValidPort
+7/7 Test: ServerConfig.AcceptsLargestValidPort
+Command: "/home/ctw04964/personal/isep2/cslab/server/build/bin/server_config_tests" "--gtest_filter=ServerConfig.AcceptsLargestValidPort" "--gtest_also_run_disabled_tests"
+Directory: /home/ctw04964/personal/isep2/cslab/server/build/config
+"ServerConfig.AcceptsLargestValidPort" start time: Dec 02 17:06 GMT
+Output:
+----------------------------------------------------------
+Running main() from /home/ctw04964/personal/isep2/cslab/server/external/googletest/googletest/src/gtest_main.cc
+Note: Google Test filter = ServerConfig.AcceptsLargestValidPort
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from ServerConfig
+[ RUN      ] ServerConfig.AcceptsLargestValidPort
+[       OK ] ServerConfig.AcceptsLargestValidPort (0 ms)
+[----------] 1 test from ServerConfig (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"ServerConfig.AcceptsLargestValidPort" end time: Dec 02 17:06 GMT
+"ServerConfig.AcceptsLargestValidPort" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 02 17:06 GMT
