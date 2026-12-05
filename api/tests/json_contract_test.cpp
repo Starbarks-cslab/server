@@ -18,7 +18,8 @@ TEST(JsonContracts, MatchesRestRequestAndResponseShapes) {
     EXPECT_EQ(Json(LoginRequest{"card"}), Json::parse(R"({"cardCredential":"card"})"));
     EXPECT_EQ(Json(LoginResponse{"token", "u1"}), Json::parse(R"({"accessToken":"token","userId":"u1"})"));
     EXPECT_EQ(Json(UserCardRequest{"card"}), Json::parse(R"({"cardIdentifier":"card"})"));
-    EXPECT_EQ(Json(UserResponse{"u1", "card"}), Json::parse(R"({"userId":"u1","cardIdentifier":"card"})"));
+    EXPECT_EQ(Json(UserResponse{"u1", "User", "card", 10, false, true}),
+              Json::parse(R"({"userId":"u1","name":"User","cardIdentifier":"card","capsuleBudget":10,"isAdmin":false,"isActive":true})"));
     EXPECT_EQ(Json(SetBudgetRequest{20}), Json::parse(R"({"capsuleBudget":20})"));
     EXPECT_EQ(Json(BudgetResponse{12}), Json::parse(R"({"remainingCapsules":12})"));
     EXPECT_EQ(Json(UserBudgetResponse{"u1", 12}), Json::parse(R"({"userId":"u1","remainingCapsules":12})"));
@@ -29,8 +30,8 @@ TEST(JsonContracts, MatchesRestRequestAndResponseShapes) {
     EXPECT_EQ(Json(WarningResponse{"LOW_STOCK", "ACTIVE", "Low"}),
               Json::parse(R"({"type":"LOW_STOCK","status":"ACTIVE","message":"Low"})"));
     EXPECT_EQ(Json(ErrorResponse{"not_found"}), Json::parse(R"({"error":"not_found"})"));
-    const ItemsResponse<UserResponse> users{{{"u1", "card"}}};
-    EXPECT_EQ(Json(users), Json::parse(R"({"items":[{"userId":"u1","cardIdentifier":"card"}]})"));
+    const ItemsResponse<UserResponse> users{{{"u1", "User", "card", 10, false, true}}};
+    EXPECT_EQ(Json(users), Json::parse(R"({"items":[{"userId":"u1","name":"User","cardIdentifier":"card","capsuleBudget":10,"isAdmin":false,"isActive":true}]})"));
     expectRoundTrip(users);
 }
 
@@ -46,11 +47,12 @@ TEST(JsonContracts, RejectsInvalidOrPrivilegedRestInput) {
         EXPECT_THROW(Json::parse(input).get<SetBudgetRequest>(), std::exception);
     }
     EXPECT_THROW(Json::parse(R"({"cardIdentifier":"card","isAdmin":true})").get<UserCardRequest>(), std::exception);
+    EXPECT_THROW(Json::parse(R"({"userId":"u1","name":"User","cardIdentifier":"card","capsuleBudget":10,"isAdmin":false})").get<UserResponse>(), std::exception);
     EXPECT_THROW(Json::parse(R"({"items":{}})").get<ItemsResponse<UserResponse>>(), std::exception);
     EXPECT_THROW(Json::parse(R"({"items":[{}]})").get<ItemsResponse<UserResponse>>(), std::exception);
 }
 
-TEST(JsonContracts, RoundTripsSharedRecordsAndKeepsRestViewsSeparate) {
+TEST(JsonContracts, RoundTripsSharedRecordsAndMatchesUserRestView) {
     const common::User user{"u1", "User", "card", 10, false};
     expectRoundTrip(user);
     expectRoundTrip(common::Device{"d1", "Coffee", "primary", "none", "2026-12-05T00:00:00Z"});
@@ -62,10 +64,9 @@ TEST(JsonContracts, RoundTripsSharedRecordsAndKeepsRestViewsSeparate) {
     expectRoundTrip(common::Warning{"w1", "d1", std::nullopt, "FAULT", "active", "Fault",
                                    "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"});
     expectRoundTrip(common::AdminAction{"a1", "u1", "refill", "device", "d1", "2026-12-05T00:00:00Z"});
-    const Json view = common::api::UserResponse{user.id, user.nfc_key};
-    EXPECT_EQ(view.size(), 2U);
-    EXPECT_FALSE(view.contains("isAdmin"));
-    EXPECT_FALSE(view.contains("capsuleBudget"));
+    const Json view = common::api::UserResponse{user.id, user.name, user.nfc_key,
+                                                user.capsule_budget, user.is_admin, user.is_active};
+    EXPECT_EQ(view, Json(user));
 }
 
 TEST(JsonContracts, UsesProtocolEventFieldsAndValidatesOutcomes) {

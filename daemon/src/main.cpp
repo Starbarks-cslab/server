@@ -53,6 +53,7 @@ std::string parse_config_path(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    const auto started_at = std::chrono::steady_clock::now();
     try {
         const std::string config_path = parse_config_path(argc, argv);
         initialize_logger();
@@ -65,13 +66,13 @@ int main(int argc, char** argv) {
 
         ReadingStore store(config.database_path);
         if (config.bootstrap) {
-            spdlog::warn("Bootstrap enabled: resetting database and creating demo data");
+            spdlog::warn("Bootstrapping :)");
             store.bootstrap();
         }
 
         auth::Authorizer authorizer(store);
         httplib::Server server;
-        register_api_routes(server, authorizer);
+        register_api_routes(server, authorizer, store, started_at);
         spdlog::info("Starting REST API on port {}", config.port);
         if (!server.bind_to_port("0.0.0.0", config.port)) {
             throw std::runtime_error("Failed to listen on port " + std::to_string(config.port));

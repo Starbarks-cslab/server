@@ -1,7 +1,11 @@
 #include "routes.h"
 #include "authorizer.h"
+#include "reading_store.h"
+#include "user_routes.h"
 
+#include "common/json.h"
 #include <httplib.h>
+#include <spdlog/spdlog.h>
 
 namespace {
 
@@ -22,26 +26,229 @@ constexpr char kOpenApiDocument[] = R"json({
         "name": "X-Card-Identifier",
         "description": "Prototype card identifier authentication. Requires HTTPS; possession of an identifier permits impersonation."
       }
+    },
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "required": ["up", "ready", "uptime_seconds", "checks"],
+        "properties": {
+          "up": { "type": "boolean", "description": "The server is responding." },
+          "ready": { "type": "boolean", "description": "The database read succeeded." },
+          "uptime_seconds": { "type": "integer", "format": "int64", "minimum": 0, "description": "Whole seconds since process startup." },
+          "checks": {
+            "type": "object",
+            "required": ["database"],
+            "properties": {
+              "database": { "type": "string", "enum": ["up", "down"] }
+            }
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": ["userId", "name", "cardIdentifier", "capsuleBudget", "isAdmin", "isActive"],
+        "properties": {
+          "userId": { "type": "string" },
+          "name": { "type": "string" },
+          "cardIdentifier": { "type": "string" },
+          "capsuleBudget": { "type": "integer", "format": "int64", "minimum": 0 },
+          "isAdmin": { "type": "boolean" },
+          "isActive": { "type": "boolean" }
+        }
+      },
+      "CreateUserRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "cardIdentifier"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "cardIdentifier": { "type": "string", "minLength": 1, "description": "Must not contain control characters." },
+          "isAdmin": { "type": "boolean", "default": false }
+        }
+      },
+      "UpdateUserRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "cardIdentifier": { "type": "string", "minLength": 1, "description": "Must not contain control characters." },
+          "isAdmin": { "type": "boolean" },
+          "isActive": { "type": "boolean" }
+        }
+      },
+      "SetBudgetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capsuleBudget"],
+        "properties": { "capsuleBudget": { "type": "integer", "format": "int64", "minimum": 0 } }
+      },
+      "Budget": {
+        "type": "object",
+        "required": ["remainingCapsules"],
+        "properties": { "remainingCapsules": { "type": "integer", "format": "int64", "minimum": 0 } }
+      },
+      "UserBudget": {
+        "type": "object",
+        "required": ["userId", "remainingCapsules"],
+        "properties": {
+          "userId": { "type": "string" },
+          "remainingCapsules": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": { "error": { "type": "string" } }
+      }
+    },
+    "parameters": {
+      "UserId": { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" } }
+    },
+    "requestBodies": {
+      "CreateUser": {
+        "required": true,
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateUserRequest" } } }
+      },
+      "UpdateUser": {
+        "required": true,
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateUserRequest" } } }
+      },
+      "SetBudget": {
+        "required": true,
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetBudgetRequest" } } }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Invalid request or budget below pending reservations.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": { "description": "Authentication required or invalid card.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Forbidden": { "description": "Administrative permission required.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "User not found.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Conflict": { "description": "Card already in use or user has referenced history.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "InternalError": { "description": "Internal server error.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
     }
   },
   "paths": {
     "/health": {
       "get": {
         "summary": "Check API health",
+        "description": "Reports process uptime and readiness based on a lightweight read from the users table. This does not verify writes or database integrity.",
         "responses": {
-          "501": {
-            "description": "Health check is not implemented yet.",
+          "200": {
+            "description": "Server is ready.",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "error": { "type": "string", "example": "not_implemented" }
-                  }
-                }
+                "schema": { "$ref": "#/components/schemas/Health" },
+                "example": { "up": true, "ready": true, "uptime_seconds": 42, "checks": { "database": "up" } }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is running but the database readiness check failed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Health" },
+                "example": { "up": true, "ready": false, "uptime_seconds": 42, "checks": { "database": "down" } }
               }
             }
           }
+        }
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "summary": "List users (admin)",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Users returned.", "content": { "application/json": { "schema": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "$ref": "#/components/schemas/User" } } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "post": {
+        "summary": "Create a user (admin)",
+        "description": "Creates an active user with a generated UUID and zero budget. The admin role defaults to false.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/CreateUser" },
+        "responses": {
+          "201": { "description": "User created.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/users/{userId}": {
+      "parameters": [{ "$ref": "#/components/parameters/UserId" }],
+      "get": {
+        "summary": "Retrieve a user (admin)",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "User returned.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "put": {
+        "summary": "Update user details (admin)",
+        "description": "Updates the supplied fields only. An administrator may demote or deactivate the last active administrator.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/UpdateUser" },
+        "responses": {
+          "200": { "description": "User updated.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a user (admin)",
+        "description": "Deletion is rejected if the user has referenced history.",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "204": { "description": "User deleted." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/users/me/budget": {
+      "get": {
+        "summary": "Read the authenticated user's budget",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Remaining budget.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Budget" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/users/{userId}/budget": {
+      "parameters": [{ "$ref": "#/components/parameters/UserId" }],
+      "put": {
+        "summary": "Set a user's budget (admin)",
+        "description": "The budget cannot be less than the number of pending dispense reservations.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/SetBudget" },
+        "responses": {
+          "200": { "description": "Budget updated.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserBudget" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
         }
       }
     }
@@ -70,7 +277,8 @@ constexpr char kSwaggerUiPage[] = R"html(<!doctype html>
 
 }  // namespace
 
-void register_api_routes(httplib::Server& server, const auth::Authorizer& authorizer) {
+void register_api_routes(httplib::Server& server, const auth::Authorizer& authorizer,
+                         ReadingStore& store, std::chrono::steady_clock::time_point started_at) {
     server.set_pre_routing_handler([&authorizer](const httplib::Request& request, httplib::Response& response) {
         
         if (request.path != "/api/v1" && !request.path.starts_with("/api/v1/")) {
@@ -84,10 +292,27 @@ void register_api_routes(httplib::Server& server, const auth::Authorizer& author
             : httplib::Server::HandlerResponse::Handled;
     });
 
-    server.Get("/health", [](const httplib::Request&, httplib::Response& response) {
-        // TODO: Implement the health check.
-        response.status = 501;
-        response.set_content(R"({"error":"not_implemented"})", "application/json");
+    register_user_routes(server, store);
+
+    server.Get("/health", [&store, started_at](const httplib::Request&, httplib::Response& response) {
+        
+        bool ready = true;  
+        try {
+            store.checkHealth();
+        } catch (const PersistenceError& error) {
+            spdlog::error("Health database check failed (SQLite code {})", error.code());
+            ready = false;
+        }
+        
+        const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_at).count();
+        response.status = ready ? 200 : 503;
+
+        response.set_content(nlohmann::json{
+            {"up", true},
+            {"ready", ready},
+            {"uptime_seconds", uptime},
+            {"checks", {{"database", ready ? "up" : "down"}}}
+        }.dump(), "application/json");
     });
 
     server.Get("/openapi.json", [](const httplib::Request&, httplib::Response& response) {

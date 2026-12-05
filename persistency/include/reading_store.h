@@ -29,9 +29,15 @@ public:
     ReadingStore& operator=(const ReadingStore&) = delete;
 
     void bootstrap();
+    void checkHealth() const;
 
     void createUser(const common::User& user);
     bool updateUser(const common::User& user);
+    std::optional<common::User> updateUserCard(const std::string& id, const std::string& card);
+    std::optional<common::User> updateUserDetails(const std::string& id,
+        const std::optional<std::string>& name, const std::optional<std::string>& card,
+        const std::optional<bool>& is_admin, const std::optional<bool>& is_active);
+    std::optional<common::User> setUserBudget(const std::string& id, std::int64_t budget);
     bool deleteUser(const std::string& id);
     std::optional<common::User> findUser(const std::string& id) const;
     std::optional<common::User> findUserByCard(const std::string& card) const;

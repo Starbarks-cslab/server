@@ -5,25 +5,28 @@
 
 #include <httplib.h>
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <regex>
 #include <stdexcept>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 
 class RunningApiServer {
 public:
-    RunningApiServer() {
+    explicit RunningApiServer(const std::string& path = ":memory:",
+                              std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now())
+        : store_(path) {
         store_.bootstrap();
         store_.createUser({"disabled", "Disabled Admin", "DISABLED-CARD", 0, true, false});
-        register_api_routes(server_, authorizer_);
-        server_.Get("/api/v1/users/me/budget", [](const httplib::Request&, httplib::Response& response) {
-            response.set_content(nlohmann::json{{"userId", auth::current_user(response).user_id}}.dump(),
-                                 "application/json");
-        });
-        server_.Get("/api/v1/users", [](const httplib::Request&, httplib::Response& response) {
-            response.set_content(auth::current_user(response).user_id, "text/plain");
-        });
+        register_api_routes(server_, authorizer_, store_, started_at);
         port_ = server_.bind_to_any_port("127.0.0.1");
         if (port_ <= 0) {
             throw std::runtime_error("Unable to bind API test server");
@@ -42,36 +45,105 @@ public:
         return port_;
     }
 
+    ReadingStore& store() { return store_; }
+
 private:
-    ReadingStore store_{":memory:"};
+    ReadingStore store_;
     auth::Authorizer authorizer_{store_};
     httplib::Server server_;
     int port_ = 0;
     std::thread thread_;
 };
 
+class TemporaryDatabase {
+public:
+    TemporaryDatabase() {
+        char path[] = "/tmp/dispenser-health-XXXXXX";
+        const int fd = mkstemp(path);
+        if (fd < 0) throw std::runtime_error("Unable to create health test database");
+        path_ = path;
+        if (close(fd) != 0) throw std::runtime_error("Unable to close health test database");
+    }
+
+    ~TemporaryDatabase() {
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+
+    const std::string& path() const { return path_; }
+
+private:
+    std::string path_;
+};
+
 }  // namespace
 
 TEST(ApiRoutes, ExposesHealthOpenApiAndSwaggerUi) {
-    RunningApiServer server;
+    const auto started_at = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+    RunningApiServer server(":memory:", started_at);
     httplib::Client client("127.0.0.1", server.port());
 
     const auto health = client.Get("/health");
     ASSERT_TRUE(health);
-    EXPECT_EQ(501, health->status);
-    EXPECT_EQ(R"({"error":"not_implemented"})", health->body);
+    EXPECT_EQ(200, health->status);
+    EXPECT_EQ("no-store", health->get_header_value("Cache-Control"));
+    const auto body = nlohmann::json::parse(health->body);
+    EXPECT_EQ(body.at("up"), true);
+    EXPECT_EQ(body.at("ready"), true);
+    EXPECT_GE(body.at("uptime_seconds").get<std::int64_t>(), 5);
+    EXPECT_EQ(body.at("checks").at("database"), "up");
+
+    const auto next_health = client.Get("/health");
+    ASSERT_TRUE(next_health);
+    EXPECT_GE(nlohmann::json::parse(next_health->body).at("uptime_seconds").get<std::int64_t>(),
+              body.at("uptime_seconds").get<std::int64_t>());
 
     const auto openapi = client.Get("/openapi.json");
     ASSERT_TRUE(openapi);
     EXPECT_EQ(200, openapi->status);
-    EXPECT_NE(std::string::npos, openapi->body.find("\"openapi\": \"3.0.3\""));
-    EXPECT_NE(std::string::npos, openapi->body.find("\"/health\""));
+    const auto spec = nlohmann::json::parse(openapi->body);
+    EXPECT_EQ(spec.at("openapi"), "3.0.3");
+    const auto& responses = spec.at("paths").at("/health").at("get").at("responses");
+    EXPECT_TRUE(responses.contains("200"));
+    EXPECT_TRUE(responses.contains("503"));
+    EXPECT_EQ(responses.at("503").at("content").at("application/json").at("schema").at("$ref"),
+              "#/components/schemas/Health");
 
     const auto docs = client.Get("/docs");
     ASSERT_TRUE(docs);
     EXPECT_EQ(200, docs->status);
     EXPECT_NE(std::string::npos, docs->body.find("swagger-ui-bundle.js"));
     EXPECT_NE(std::string::npos, docs->body.find("/openapi.json"));
+}
+
+TEST(ApiRoutes, HealthReportsDatabaseFailureAndRecovery) {
+    TemporaryDatabase file;
+    RunningApiServer server(file.path());
+    httplib::Client client("127.0.0.1", server.port());
+
+    sqlite3* raw = nullptr;
+    const int open_result = sqlite3_open(file.path().c_str(), &raw);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw, sqlite3_close);
+    ASSERT_EQ(open_result, SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(database.get(), "ALTER TABLE users RENAME TO unavailable_users",
+                           nullptr, nullptr, nullptr), SQLITE_OK);
+
+    const auto failed = client.Get("/health");
+    ASSERT_TRUE(failed);
+    EXPECT_EQ(failed->status, 503);
+    EXPECT_EQ("no-store", failed->get_header_value("Cache-Control"));
+    const auto body = nlohmann::json::parse(failed->body);
+    EXPECT_EQ(body.at("up"), true);
+    EXPECT_EQ(body.at("ready"), false);
+    EXPECT_EQ(body.at("checks").at("database"), "down");
+    EXPECT_GE(body.at("uptime_seconds").get<std::int64_t>(), 0);
+
+    ASSERT_EQ(sqlite3_exec(database.get(), "ALTER TABLE unavailable_users RENAME TO users",
+                           nullptr, nullptr, nullptr), SQLITE_OK);
+    const auto recovered = client.Get("/health");
+    ASSERT_TRUE(recovered);
+    EXPECT_EQ(recovered->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(recovered->body).at("ready"), true);
 }
 
 TEST(ApiRoutes, RejectsMissingUnknownInactiveAndAmbiguousCards) {
@@ -98,10 +170,15 @@ TEST(ApiRoutes, DerivesIdentityFromCardAndEnforcesAdminPermission) {
     RunningApiServer server;
     httplib::Client client("127.0.0.1", server.port());
     const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
+    const httplib::Headers admin_headers{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto set_budget = client.Put("/api/v1/users/demo-admin/budget", admin_headers,
+                                       R"({"capsuleBudget":20})", "application/json");
+    ASSERT_TRUE(set_budget);
+    ASSERT_EQ(set_budget->status, 200);
     const auto budget = client.Get("/api/v1/users/me/budget?userId=demo-admin", user);
     ASSERT_TRUE(budget);
     EXPECT_EQ(budget->status, 200);
-    EXPECT_EQ(nlohmann::json::parse(budget->body).at("userId"), "demo-user");
+    EXPECT_EQ(nlohmann::json::parse(budget->body).at("remainingCapsules"), 10);
 
     const auto forbidden = client.Get("/api/v1/users", user);
     ASSERT_TRUE(forbidden);
@@ -111,7 +188,7 @@ TEST(ApiRoutes, DerivesIdentityFromCardAndEnforcesAdminPermission) {
     const auto admin = client.Get("/api/v1/users", httplib::Headers{{"x-card-identifier", "DEMO-ADMIN-CARD"}});
     ASSERT_TRUE(admin);
     EXPECT_EQ(admin->status, 200);
-    EXPECT_EQ(admin->body, "demo-admin");
+    EXPECT_EQ(nlohmann::json::parse(admin->body).at("items").size(), 3U);
 
     const auto unknown_path = client.Get("/api/v1/future-route", user);
     ASSERT_TRUE(unknown_path);
@@ -119,6 +196,306 @@ TEST(ApiRoutes, DerivesIdentityFromCardAndEnforcesAdminPermission) {
     const auto wrong_method = client.Post("/api/v1/users/me/budget", user, "", "application/json");
     ASSERT_TRUE(wrong_method);
     EXPECT_EQ(wrong_method->status, 403);
+}
+
+TEST(ApiRoutes, ManagesUsersAndBudgetsThroughTheService) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const httplib::Headers new_user{{"X-Card-Identifier", "NEW-CARD"}};
+    const httplib::Headers updated_user{{"X-Card-Identifier", "UPDATED-CARD"}};
+
+    const auto created = client.Post("/api/v1/users", admin,
+                                     R"({"name":"New User","cardIdentifier":"NEW-CARD"})", "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201);
+    const auto body = nlohmann::json::parse(created->body);
+    const auto id = body.at("userId").get<std::string>();
+    EXPECT_TRUE(std::regex_match(id, std::regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")));
+    EXPECT_EQ(body.at("cardIdentifier"), "NEW-CARD");
+    EXPECT_EQ(body.at("name"), "New User");
+    EXPECT_EQ(body.at("capsuleBudget"), 0);
+    EXPECT_EQ(body.at("isAdmin"), false);
+    EXPECT_EQ(body.at("isActive"), true);
+    EXPECT_EQ(body.size(), 6U);
+    const auto shared_response = body.get<common::api::UserResponse>();
+    EXPECT_EQ(shared_response.user_id, id);
+    EXPECT_EQ(shared_response.name, "New User");
+    const auto stored = server.store().findUser(id);
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->name, "New User");
+    EXPECT_TRUE(stored->is_active);
+    EXPECT_FALSE(stored->is_admin);
+    EXPECT_EQ(stored->capsule_budget, 0);
+
+    const auto initial_budget = client.Get("/api/v1/users/me/budget", new_user);
+    ASSERT_TRUE(initial_budget);
+    EXPECT_EQ(nlohmann::json::parse(initial_budget->body).at("remainingCapsules"), 0);
+    const auto got = client.Get(("/api/v1/users/" + id).c_str(), admin);
+    ASSERT_TRUE(got);
+    EXPECT_EQ(got->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(got->body), body);
+    const auto listed = client.Get("/api/v1/users", admin);
+    ASSERT_TRUE(listed);
+    EXPECT_EQ(nlohmann::json::parse(listed->body).at("items").size(), 4U);
+    const auto items = nlohmann::json::parse(listed->body).at("items");
+    EXPECT_NE(std::find(items.begin(), items.end(), body), items.end());
+
+    const auto updated = client.Put(("/api/v1/users/" + id).c_str(), admin,
+                                    R"({"cardIdentifier":"UPDATED-CARD"})", "application/json");
+    ASSERT_TRUE(updated);
+    EXPECT_EQ(updated->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(updated->body).at("cardIdentifier"), "UPDATED-CARD");
+    const auto old_card = client.Get("/api/v1/users/me/budget", new_user);
+    ASSERT_TRUE(old_card);
+    EXPECT_EQ(old_card->status, 401);
+    const auto budget_updated = client.Put(("/api/v1/users/" + id + "/budget").c_str(), admin,
+                                           R"({"capsuleBudget":12})", "application/json");
+    ASSERT_TRUE(budget_updated);
+    EXPECT_EQ(budget_updated->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(budget_updated->body),
+              (nlohmann::json{{"userId", id}, {"remainingCapsules", 12}}));
+    const auto budget = client.Get("/api/v1/users/me/budget", updated_user);
+    ASSERT_TRUE(budget);
+    EXPECT_EQ(nlohmann::json::parse(budget->body).at("remainingCapsules"), 12);
+
+    const auto deleted = client.Delete(("/api/v1/users/" + id).c_str(), admin);
+    ASSERT_TRUE(deleted);
+    EXPECT_EQ(deleted->status, 204);
+    EXPECT_TRUE(deleted->body.empty());
+    const auto missing = client.Get(("/api/v1/users/" + id).c_str(), admin);
+    ASSERT_TRUE(missing);
+    EXPECT_EQ(missing->status, 404);
+    const auto deleted_card = client.Get("/api/v1/users/me/budget", updated_user);
+    ASSERT_TRUE(deleted_card);
+    EXPECT_EQ(deleted_card->status, 401);
+}
+
+TEST(ApiRoutes, DocumentsUserEndpointsAndCardSecurity) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const auto response = client.Get("/openapi.json");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 200);
+    const auto spec = nlohmann::json::parse(response->body);
+    const auto& paths = spec.at("paths");
+    for (const auto& operation : {
+             std::pair{"/api/v1/users", "get"}, std::pair{"/api/v1/users", "post"},
+             std::pair{"/api/v1/users/{userId}", "get"}, std::pair{"/api/v1/users/{userId}", "put"},
+             std::pair{"/api/v1/users/{userId}", "delete"}, std::pair{"/api/v1/users/me/budget", "get"},
+             std::pair{"/api/v1/users/{userId}/budget", "put"}}) {
+        const auto& endpoint = paths.at(operation.first).at(operation.second);
+        EXPECT_EQ(endpoint.at("security").at(0).at("CardIdentifier"), nlohmann::json::array());
+    }
+    EXPECT_EQ(spec.at("components").at("securitySchemes").at("CardIdentifier").at("name"),
+              "X-Card-Identifier");
+    const auto& schemas = spec.at("components").at("schemas");
+    EXPECT_EQ(schemas.at("CreateUserRequest").at("required"),
+              (nlohmann::json::array({"name", "cardIdentifier"})));
+    EXPECT_EQ(schemas.at("User").at("required").size(), 6U);
+    EXPECT_TRUE(schemas.at("UpdateUserRequest").at("properties").contains("isActive"));
+}
+
+TEST(ApiRoutes, AdminCanCreateAndUpdateUserRolesAndActiveStatus) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
+
+    const auto created = client.Post("/api/v1/users", admin,
+        R"({"name":"Second Admin","cardIdentifier":"SECOND-ADMIN","isAdmin":true})", "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201);
+    const auto body = nlohmann::json::parse(created->body);
+    EXPECT_EQ(body.at("name"), "Second Admin");
+    EXPECT_EQ(body.at("isAdmin"), true);
+    EXPECT_EQ(body.at("isActive"), true);
+    EXPECT_EQ(body.at("capsuleBudget"), 0);
+    const auto second_admin = client.Get("/api/v1/users", httplib::Headers{{"X-Card-Identifier", "SECOND-ADMIN"}});
+    ASSERT_TRUE(second_admin);
+    EXPECT_EQ(second_admin->status, 200);
+
+    const auto unauthorized = client.Put("/api/v1/users/demo-user", user,
+        R"({"isAdmin":true})", "application/json");
+    ASSERT_TRUE(unauthorized);
+    EXPECT_EQ(unauthorized->status, 403);
+    const auto promoted = client.Put("/api/v1/users/demo-user", admin,
+        R"({"name":"Renamed User","isAdmin":true})", "application/json");
+    ASSERT_TRUE(promoted);
+    ASSERT_EQ(promoted->status, 200);
+    const auto promoted_body = nlohmann::json::parse(promoted->body);
+    EXPECT_EQ(promoted_body.at("name"), "Renamed User");
+    EXPECT_EQ(promoted_body.at("isAdmin"), true);
+    EXPECT_EQ(promoted_body.at("cardIdentifier"), "DEMO-USER-CARD");
+    EXPECT_EQ(promoted_body.at("capsuleBudget"), 10);
+    const auto allowed = client.Get("/api/v1/users", user);
+    ASSERT_TRUE(allowed);
+    EXPECT_EQ(allowed->status, 200);
+
+    const auto deactivated = client.Put("/api/v1/users/demo-user", admin,
+        R"({"isAdmin":false,"isActive":false})", "application/json");
+    ASSERT_TRUE(deactivated);
+    ASSERT_EQ(deactivated->status, 200);
+    const auto deactivated_body = nlohmann::json::parse(deactivated->body);
+    EXPECT_EQ(deactivated_body.at("isAdmin"), false);
+    EXPECT_EQ(deactivated_body.at("isActive"), false);
+    const auto denied = client.Get("/api/v1/users/me/budget", user);
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->status, 401);
+    const auto reactivated = client.Put("/api/v1/users/demo-user", admin,
+        R"({"isActive":true})", "application/json");
+    ASSERT_TRUE(reactivated);
+    EXPECT_EQ(reactivated->status, 200);
+    const auto regular_user = client.Get("/api/v1/users", user);
+    ASSERT_TRUE(regular_user);
+    EXPECT_EQ(regular_user->status, 403);
+}
+
+TEST(ApiRoutes, AllowsDeactivatingTheLastAdmin) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto updated = client.Put("/api/v1/users/demo-admin", admin,
+                                    R"({"isActive":false})", "application/json");
+    ASSERT_TRUE(updated);
+    ASSERT_EQ(updated->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(updated->body).at("isActive"), false);
+    const auto denied = client.Get("/api/v1/users", admin);
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->status, 401);
+}
+
+TEST(ApiRoutes, UserOperationsRejectUnauthorizedInvalidAndConflictingRequests) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
+
+    const auto anonymous = client.Post("/api/v1/users", R"({"cardIdentifier":"C"})", "application/json");
+    ASSERT_TRUE(anonymous);
+    EXPECT_EQ(anonymous->status, 401);
+    const auto denied_create = client.Post("/api/v1/users", user, R"({"cardIdentifier":"C"})", "application/json");
+    const auto denied_get = client.Get("/api/v1/users/demo-user", user);
+    const auto denied_update = client.Put("/api/v1/users/demo-user", user, R"({"cardIdentifier":"C"})", "application/json");
+    const auto denied_delete = client.Delete("/api/v1/users/demo-user", user);
+    const auto denied_budget = client.Put("/api/v1/users/demo-user/budget", user, R"({"capsuleBudget":3})", "application/json");
+    ASSERT_TRUE(denied_create && denied_get && denied_update && denied_delete && denied_budget);
+    for (const auto* result : {&denied_create, &denied_get, &denied_update, &denied_delete, &denied_budget}) {
+        EXPECT_EQ((*result)->status, 403);
+    }
+
+    for (const auto* body : {"{", "{}", R"({"cardIdentifier":"C"})", R"({"name":"","cardIdentifier":"C"})",
+                             R"({"name":"N","cardIdentifier":""})", R"({"name":"N","cardIdentifier":"C","isAdmin":null})",
+                             R"({"name":"N","cardIdentifier":"C","isActive":false})",
+                             R"({"name":"N","cardIdentifier":"a\u0000b"})", R"({"name":"N","cardIdentifier":"a\nb"})"}) {
+        const auto result = client.Post("/api/v1/users", admin, body, "application/json");
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->status, 400);
+    }
+    const auto duplicate = client.Post("/api/v1/users", admin,
+                                       R"({"name":"N","cardIdentifier":"DEMO-USER-CARD"})", "application/json");
+    ASSERT_TRUE(duplicate);
+    EXPECT_EQ(duplicate->status, 409);
+    const auto duplicate_update = client.Put("/api/v1/users/demo-user", admin,
+                                             R"({"cardIdentifier":"DEMO-ADMIN-CARD"})", "application/json");
+    ASSERT_TRUE(duplicate_update);
+    EXPECT_EQ(duplicate_update->status, 409);
+    const auto conflict_changes = client.Put("/api/v1/users/demo-user", admin,
+        R"({"name":"Changed","isAdmin":true,"cardIdentifier":"DEMO-ADMIN-CARD"})", "application/json");
+    ASSERT_TRUE(conflict_changes);
+    EXPECT_EQ(conflict_changes->status, 409);
+    const auto unchanged = server.store().findUser("demo-user");
+    ASSERT_TRUE(unchanged);
+    EXPECT_EQ(unchanged->name, "Demo User");
+    EXPECT_FALSE(unchanged->is_admin);
+    for (const auto* body : {"{}", R"({"isAdmin":null})", R"({"isActive":1})", R"({"name":""})",
+                             R"({"capsuleBudget":1})"}) {
+        const auto result = client.Put("/api/v1/users/demo-user", admin, body, "application/json");
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->status, 400);
+    }
+    const auto bad_budget = client.Put("/api/v1/users/demo-user/budget", admin,
+                                       R"({"capsuleBudget":-1})", "application/json");
+    ASSERT_TRUE(bad_budget);
+    EXPECT_EQ(bad_budget->status, 400);
+    const auto missing_budget = client.Put("/api/v1/users/missing/budget", admin,
+                                           R"({"capsuleBudget":1})", "application/json");
+    ASSERT_TRUE(missing_budget);
+    EXPECT_EQ(missing_budget->status, 404);
+    const auto missing_update = client.Put("/api/v1/users/missing", admin,
+                                           R"({"cardIdentifier":"C"})", "application/json");
+    ASSERT_TRUE(missing_update);
+    EXPECT_EQ(missing_update->status, 404);
+    const auto missing_delete = client.Delete("/api/v1/users/missing", admin);
+    ASSERT_TRUE(missing_delete);
+    EXPECT_EQ(missing_delete->status, 404);
+}
+
+TEST(ApiRoutes, ConcurrentCardAndBudgetUpdatesPreserveBothFields) {
+    RunningApiServer server;
+    bool card_ok = true;
+    bool budget_ok = true;
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    std::thread cards([&] {
+        httplib::Client client("127.0.0.1", server.port());
+        for (int i = 1; i <= 20; ++i) {
+            const auto body = nlohmann::json{{"cardIdentifier", "CARD-" + std::to_string(i)},
+                                             {"name", "User-" + std::to_string(i)},
+                                             {"isActive", true}}.dump();
+            const auto result = client.Put("/api/v1/users/demo-user", admin, body, "application/json");
+            if (!result || result->status != 200) card_ok = false;
+        }
+    });
+    std::thread budgets([&] {
+        httplib::Client client("127.0.0.1", server.port());
+        for (int i = 1; i <= 20; ++i) {
+            const auto body = nlohmann::json{{"capsuleBudget", i}}.dump();
+            const auto result = client.Put("/api/v1/users/demo-user/budget", admin, body, "application/json");
+            if (!result || result->status != 200) budget_ok = false;
+        }
+    });
+    cards.join();
+    budgets.join();
+    EXPECT_TRUE(card_ok);
+    EXPECT_TRUE(budget_ok);
+    const auto user = server.store().findUser("demo-user");
+    ASSERT_TRUE(user);
+    EXPECT_EQ(user->nfc_key, "CARD-20");
+    EXPECT_EQ(user->name, "User-20");
+    EXPECT_TRUE(user->is_active);
+    EXPECT_EQ(user->capsule_budget, 20);
+}
+
+TEST(ApiRoutes, PreservesReferencedUsersAndPendingBudgetReservations) {
+    RunningApiServer server;
+    auto module = *server.store().findModule("demo-module-espresso");
+    module.weight_grams = 100;
+    module.weight_observed_at = "2026-12-05T00:00:00Z";
+    module.stock_state = "confirmed";
+    module.state = "idle";
+    ASSERT_TRUE(server.store().updateModule(module));
+    ASSERT_EQ(server.store().registerRequest({"request-1", "demo-dispenser", "demo-module-espresso",
+                                              "espresso", "demo-user", "2026-12-05T00:00:01Z"}),
+              ReadingStore::RequestResult::Registered);
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto budget = client.Put("/api/v1/users/demo-user/budget", admin,
+                                   R"({"capsuleBudget":0})", "application/json");
+    ASSERT_TRUE(budget);
+    EXPECT_EQ(budget->status, 400);
+    EXPECT_EQ(nlohmann::json::parse(budget->body).at("error"), "budget_below_reservations");
+    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 10);
+    try {
+        server.store().deleteUser("demo-user");
+        FAIL() << "Expected a foreign-key constraint";
+    } catch (const PersistenceError& error) {
+        EXPECT_EQ(error.code(), SQLITE_CONSTRAINT_FOREIGNKEY) << error.what();
+    }
+    const auto deleted = client.Delete("/api/v1/users/demo-user", admin);
+    ASSERT_TRUE(deleted);
+    EXPECT_EQ(deleted->status, 409);
+    EXPECT_EQ(nlohmann::json::parse(deleted->body).at("error"), "user_has_references");
+    EXPECT_TRUE(server.store().findUser("demo-user"));
 }
 
 TEST(ApiRoutes, RechecksPermissionsAndClearsIdentityWhenAuthorizationFails) {

@@ -1,11 +1,14 @@
 add_library(server_api_routes
     routes/routes.cpp
+    routes/user_routes.cpp
+    services/user_service.cpp
 )
-target_include_directories(server_api_routes PUBLIC routes)
-target_link_libraries(server_api_routes PUBLIC httplib::httplib common::model server_auth)
+target_include_directories(server_api_routes PUBLIC routes services)
+target_link_libraries(server_api_routes PUBLIC httplib::httplib common::model server_auth
+                                        PRIVATE persistency spdlog::spdlog sqlite_static)
 
 if(BUILD_TESTING)
     add_executable(server_api_tests tests/routes_test.cpp tests/json_contract_test.cpp)
-    target_link_libraries(server_api_tests PRIVATE server_api_routes persistency GTest::gtest_main)
+    target_link_libraries(server_api_tests PRIVATE server_api_routes persistency sqlite_static GTest::gtest_main)
     gtest_discover_tests(server_api_tests)
 endif()

@@ -57,6 +57,11 @@ protected:
     }
 };
 
+TEST(ReadingStoreHealth, AcceptsAnEmptyInitializedDatabase) {
+    ReadingStore store(":memory:");
+    EXPECT_NO_THROW(store.checkHealth());
+}
+
 TEST_F(ReadingStoreTest, PersistsAndRetrievesDomainRecords) {
     {
         ReadingStore store(path);

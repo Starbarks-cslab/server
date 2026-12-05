@@ -112,6 +112,16 @@ private:
     bool active_ = true;
 };
 
+class DatabaseLock {
+public:
+    explicit DatabaseLock(sqlite3* database) : mutex_(sqlite3_db_mutex(database)) {
+        sqlite3_mutex_enter(mutex_);
+    }
+    ~DatabaseLock() { sqlite3_mutex_leave(mutex_); }
+private:
+    sqlite3_mutex* mutex_;
+};
+
 template <typename... Args>
 int change(sqlite3* db, const char* sql, const Args&... args) {
     Statement statement(db, sql);
@@ -142,6 +152,15 @@ auto many(sqlite3* db, const char* sql, Reader reader, const Args&... args)
 common::User readUser(Statement& s) {
     return {s.text(0), s.text(1), s.text(2), s.integer(3),
             s.integer(4) != 0, s.integer(5) != 0};
+}
+std::optional<common::User> updateUserReturning(sqlite3* database, const char* sql,
+                                                const std::string& id, const auto& value) {
+    Statement statement(database, sql);
+    statement.bindAll(id, value);
+    if (!statement.step()) return std::nullopt;
+    auto user = readUser(statement);
+    if (statement.step()) throw PersistenceError(SQLITE_MISUSE, "Unexpected additional updated user");
+    return user;
 }
 common::Device readDevice(Statement& s) {
     return {s.text(0), s.text(1), s.text(2), s.optionalText(3), s.optionalText(4), s.text(5)};
@@ -232,6 +251,11 @@ ReadingStore::ReadingStore(const std::string& path) {
 
 ReadingStore::~ReadingStore() { sqlite3_close(m_database); }
 
+void ReadingStore::checkHealth() const {
+    Statement statement(m_database, "SELECT id FROM users LIMIT 1");
+    statement.step();
+}
+
 void ReadingStore::bootstrap() {
     Transaction tx(m_database);
     execute_sql(m_database,
@@ -273,7 +297,32 @@ bool ReadingStore::updateUser(const common::User& u) {
     tx.commit();
     return changed != 0;
 }
+std::optional<common::User> ReadingStore::updateUserCard(const std::string& id, const std::string& card) {
+    return updateUserReturning(m_database,
+        "UPDATE users SET nfc_key=?2 WHERE id=?1 "
+        "RETURNING id,name,nfc_key,capsule_budget,is_admin,is_active", id, card);
+}
+std::optional<common::User> ReadingStore::updateUserDetails(
+    const std::string& id, const std::optional<std::string>& name, const std::optional<std::string>& card,
+    const std::optional<bool>& is_admin, const std::optional<bool>& is_active) {
+    Statement statement(m_database,
+        "UPDATE users SET name=COALESCE(?2,name), nfc_key=COALESCE(?3,nfc_key), "
+        "is_admin=COALESCE(?4,is_admin), is_active=COALESCE(?5,is_active) WHERE id=?1 "
+        "RETURNING id,name,nfc_key,capsule_budget,is_admin,is_active");
+    statement.bindAll(id, name, card, is_admin, is_active);
+    if (!statement.step()) return std::nullopt;
+    auto user = readUser(statement);
+    if (statement.step()) throw PersistenceError(SQLITE_MISUSE, "Unexpected additional updated user");
+    return user;
+}
+std::optional<common::User> ReadingStore::setUserBudget(const std::string& id, std::int64_t budget) {
+    return updateUserReturning(m_database,
+        "UPDATE users SET capsule_budget=?2 WHERE id=?1 AND ?2 >= "
+        "(SELECT COUNT(*) FROM dispense_requests WHERE user_id=?1 AND status='pending') "
+        "RETURNING id,name,nfc_key,capsule_budget,is_admin,is_active", id, budget);
+}
 bool ReadingStore::deleteUser(const std::string& id) {
+    DatabaseLock lock(m_database);
     return change(m_database, "DELETE FROM users WHERE id=?1", id) != 0;
 }
 std::optional<common::User> ReadingStore::findUser(const std::string& id) const {
