@@ -1,0 +1,78 @@
+#pragma once
+
+#include "common/model.h"
+
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct sqlite3;
+
+class PersistenceError : public std::runtime_error {
+public:
+    PersistenceError(int code, const std::string& message);
+    int code() const noexcept;
+
+private:
+    int m_code;
+};
+
+class ReadingStore {
+public:
+    enum class RequestResult { Registered, Duplicate, InsufficientBudget, ModuleBusy };
+    enum class EventResult { Applied, Duplicate };
+
+    explicit ReadingStore(const std::string& path);
+    ~ReadingStore();
+    ReadingStore(const ReadingStore&) = delete;
+    ReadingStore& operator=(const ReadingStore&) = delete;
+
+    void bootstrap();
+
+    void createUser(const common::User& user);
+    bool updateUser(const common::User& user);
+    bool deleteUser(const std::string& id);
+    std::optional<common::User> findUser(const std::string& id) const;
+    std::optional<common::User> findUserByCard(const std::string& card) const;
+    std::vector<common::User> listUsers() const;
+
+    void createDevice(const common::Device& device);
+    bool updateDevice(const common::Device& device);
+    bool deleteDevice(const std::string& id);
+    std::optional<common::Device> findDevice(const std::string& id) const;
+    std::vector<common::Device> listDevices() const;
+
+    void createFlavor(const common::Flavor& flavor);
+    bool updateFlavor(const common::Flavor& flavor);
+    bool deleteFlavor(const std::string& id);
+    std::optional<common::Flavor> findFlavor(const std::string& id) const;
+    std::vector<common::Flavor> listFlavors() const;
+
+    void createModule(const common::Module& module);
+    bool updateModule(const common::Module& module);
+    bool deleteModule(const std::string& id);
+    std::optional<common::Module> findModule(const std::string& id) const;
+    std::vector<common::Module> listModules(const std::string& device_id) const;
+    void attachModule(const std::string& device_id, const std::string& module_id);
+    bool detachModule(const std::string& device_id, const std::string& module_id);
+
+    RequestResult registerRequest(const common::DispenseRequest& request);
+    std::optional<common::DispenseRequest> findRequest(const std::string& id) const;
+    std::vector<common::DispenseRequest> listRequests(const std::string& device_id) const;
+    
+    // Only cancel when it is known that the dispense command was not executed.
+    bool cancelRequest(const std::string& id);
+    EventResult recordEvent(const common::DeviceEvent& event);
+    std::optional<common::DeviceEvent> findEvent(const std::string& id) const;
+    std::vector<common::DeviceEvent> listEvents(const std::string& device_id) const;
+
+    void saveWarning(const common::Warning& warning);
+    std::optional<common::Warning> findWarning(const std::string& id) const;
+    std::vector<common::Warning> listWarnings(const std::string& device_id) const;
+    void recordAdminAction(const common::AdminAction& action);
+    std::vector<common::AdminAction> listAdminActions() const;
+
+private:
+    sqlite3* m_database = nullptr;
+};

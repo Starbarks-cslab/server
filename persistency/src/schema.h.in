@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr const char* dispenser_schema = R"SCHEMA(@SCHEMA_SQL@)SCHEMA";

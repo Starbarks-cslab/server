@@ -9,11 +9,12 @@
 namespace {
 
 std::string write_ini(const std::string& name, const std::string& database_path,
-                      const std::string& port) {
+                      const std::string& port, const std::string& bootstrap = "") {
     const std::string path = testing::TempDir() + name;
     std::ofstream out(path);
-    out << "[database]\npath = " << database_path << "\n"
-        << "[server]\nport = " << port << "\n";
+    out << "[database]\npath = " << database_path << "\n";
+    if (!bootstrap.empty()) out << "bootstrap = " << bootstrap << "\n";
+    out << "[server]\nport = " << port << "\n";
     return path;
 }
 
@@ -24,6 +25,14 @@ TEST(ServerConfig, LoadsDatabasePathAndPort) {
 
     EXPECT_EQ(config.database_path, "users.sqlite3");
     EXPECT_EQ(config.port, 18080);
+    EXPECT_FALSE(config.bootstrap);
+}
+
+TEST(ServerConfig, ReadsAndValidatesBootstrapFlag) {
+    EXPECT_TRUE(load_server_config(write_ini("bootstrap_true.ini", "users.sqlite3", "18080", "true")).bootstrap);
+    EXPECT_FALSE(load_server_config(write_ini("bootstrap_false.ini", "users.sqlite3", "18080", "false")).bootstrap);
+    EXPECT_THROW(load_server_config(write_ini("bootstrap_invalid.ini", "users.sqlite3", "18080", "yes")),
+                 std::invalid_argument);
 }
 
 TEST(ServerConfig, RejectsEmptyDatabasePath) {

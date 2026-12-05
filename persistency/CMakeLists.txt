@@ -1,0 +1,21 @@
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/schema.sql" SCHEMA_SQL)
+string(REGEX REPLACE "PRAGMA [^;\n]+;[\r\n]*" "" SCHEMA_SQL "${SCHEMA_SQL}")
+configure_file(src/schema.h.in "${CMAKE_CURRENT_BINARY_DIR}/schema.h" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/schema.sql")
+
+add_library(persistency STATIC src/reading_store.cpp)
+target_include_directories(persistency PUBLIC include)
+target_include_directories(persistency PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(persistency PUBLIC common::model PRIVATE sqlite_static)
+
+if(BUILD_TESTING)
+    add_executable(reading_store_tests tests/reading_store_test.cpp)
+    target_link_libraries(reading_store_tests PRIVATE persistency sqlite_static GTest::gtest_main)
+    include(GoogleTest)
+    gtest_discover_tests(reading_store_tests PROPERTIES TIMEOUT 5)
+
+    add_executable(schema_tests tests/schema_test.cpp)
+    target_compile_definitions(schema_tests PRIVATE SCHEMA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/schema.sql")
+    target_link_libraries(schema_tests PRIVATE sqlite_static GTest::gtest_main)
+    gtest_discover_tests(schema_tests PROPERTIES TIMEOUT 5)
+endif()

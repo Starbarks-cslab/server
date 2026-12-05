@@ -1,13 +1,28 @@
 #include "server_config.h"
 
 #include "logging.h"
+#include "authorizer.h"
+#include "reading_store.h"
+#include "routes.h"
 
+#include <httplib.h>
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
+
+std::atomic<bool> shutdown_requested{false};
+
+void handle_shutdown_signal(int) {
+    shutdown_requested.store(true, std::memory_order_relaxed);
+}
 
 void print_usage() {
     std::cout <<
@@ -41,17 +56,53 @@ int main(int argc, char** argv) {
     try {
         const std::string config_path = parse_config_path(argc, argv);
         initialize_logger();
+        if (std::signal(SIGINT, handle_shutdown_signal) == SIG_ERR || std::signal(SIGTERM, handle_shutdown_signal) == SIG_ERR) {
+            throw std::runtime_error("Failed to install shutdown signal handlers");
+        }
+        
         const ServerConfig config = load_server_config(config_path);
         spdlog::info("Loaded server configuration from {} (port {})", config_path, config.port);
 
-        // TODO: Start the authentication server.
+        ReadingStore store(config.database_path);
+        if (config.bootstrap) {
+            spdlog::warn("Bootstrap enabled: resetting database and creating demo data");
+            store.bootstrap();
+        }
+
+        auth::Authorizer authorizer(store);
+        httplib::Server server;
+        register_api_routes(server, authorizer);
+        spdlog::info("Starting REST API on port {}", config.port);
+        if (!server.bind_to_port("0.0.0.0", config.port)) {
+            throw std::runtime_error("Failed to listen on port " + std::to_string(config.port));
+        }
+
+        std::jthread shutdown_thread([&](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                if (shutdown_requested.load(std::memory_order_relaxed)) {
+                    server.stop();
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        });
+
+        const bool listened = server.listen_after_bind();
+        shutdown_thread.request_stop();
+        shutdown_thread.join();
+        if (!listened && !shutdown_requested) {
+            throw std::runtime_error("Failed to listen on port " + std::to_string(config.port));
+        }
+
+        spdlog::warn("Shutting down");
         return 0;
+
     } catch (const std::invalid_argument& error) {
         spdlog::error("{}", error.what());
         print_usage();
         return 2;
     } catch (const std::exception& error) {
-        spdlog::error("Authentication server failed: {}", error.what());
+        spdlog::error("Server failed: {}", error.what());
         return 1;
     }
 }

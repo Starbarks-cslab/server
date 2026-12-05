@@ -14,6 +14,9 @@ ServerConfig load_server_config(const std::string& path) {
     if (config.database_path.empty()) {
         throw std::invalid_argument("[database] path must not be empty");
     }
+    if (reader.has("database", "bootstrap")) {
+        config.bootstrap = reader.get_bool("database", "bootstrap");
+    }
 
     const int port = reader.get_int("server", "port");
     if (port < 1 || port > std::numeric_limits<std::uint16_t>::max()) {
