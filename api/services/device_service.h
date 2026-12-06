@@ -30,6 +30,13 @@ public:
         const common::api::ModuleThresholds& thresholds) const;
     EventResult processEvent(const common::DeviceEvent& event) const;
     StatusResult processModuleStatus(const common::ModuleStatus& status) const;
+    std::optional<common::api::RealtimeResult> reportMainStatus(
+        const std::string& device_id, const common::MainStatus& status) const;
+    common::api::RealtimeResult reportModuleStatus(
+        const std::string& device_id, const std::string& module_id, const common::ModuleStatus& status) const;
+    common::api::RealtimeResult reportEvent(
+        const std::string& device_id, const common::DeviceEvent& event) const;
+    std::optional<common::api::RealtimeSnapshot> realtimeSnapshot(const std::string& device_id) const;
 
 private:
     ReadingStore& store_;

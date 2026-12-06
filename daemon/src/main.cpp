@@ -4,6 +4,9 @@
 #include "authorizer.h"
 #include "reading_store.h"
 #include "routes.h"
+#include "mqtt_publisher.h"
+#include "status_publisher.h"
+#include "device_change_publisher.h"
 
 #include <httplib.h>
 
@@ -12,6 +15,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -71,8 +75,21 @@ int main(int argc, char** argv) {
         }
 
         auth::Authorizer authorizer(store);
+        std::unique_ptr<MqttPublisher> mqtt;
+        std::unique_ptr<StatusPublisher> status;
+        std::unique_ptr<DeviceChangePublisher> changes;
+        if (config.mqtt.enabled) {
+            mqtt = std::make_unique<MqttPublisher>(config.mqtt);
+            status = std::make_unique<StatusPublisher>(*mqtt, store, config.port,
+                std::chrono::seconds(config.mqtt.heartbeat_seconds), started_at);
+            changes = std::make_unique<DeviceChangePublisher>(*mqtt);
+        }
         httplib::Server server;
-        register_api_routes(server, authorizer, store, started_at);
+        register_api_routes(server, authorizer, store, started_at, [&changes](const std::string& id) {
+            if (changes && !changes->publish(id)) {
+                spdlog::warn("MQTT device change for {} could not be queued", id);
+            }
+        });
         spdlog::info("Starting REST API on port {}", config.port);
         if (!server.bind_to_port("0.0.0.0", config.port)) {
             throw std::runtime_error("Failed to listen on port " + std::to_string(config.port));

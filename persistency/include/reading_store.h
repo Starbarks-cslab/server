@@ -71,6 +71,7 @@ public:
     std::optional<common::DeviceEvent> findEvent(const std::string& id) const;
     std::vector<common::DeviceEvent> listEvents(const std::string& device_id) const;
     StatusResult recordModuleStatus(const common::ModuleStatus& status);
+    StatusResult recordMainStatus(const common::MainStatus& status);
 
     void saveWarning(const common::Warning& warning);
     std::optional<common::Warning> findWarning(const std::string& id) const;

@@ -54,8 +54,52 @@ void optionalResponse(httplib::Response& response, const std::optional<T>& resul
 
 } // namespace
 
-void register_device_routes(httplib::Server& server, ReadingStore& store) {
+void register_device_routes(httplib::Server& server, ReadingStore& store,
+                            std::function<void(const std::string&)> device_changed) {
     const DeviceService service(store);
+    const auto notify = [device_changed](const std::string& id) {
+        if (device_changed) device_changed(id);
+    };
+
+    server.Get("/api/v1/realtime/devices/:deviceId/status",
+               [service](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto snapshot = service.realtimeSnapshot(request.path_params.at("deviceId"));
+            if (snapshot) response.set_header("Cache-Control", "no-store");
+            optionalResponse(response, snapshot, "device_not_found");
+        });
+    });
+
+    server.Post("/api/v1/realtime/devices/:deviceId/status",
+                [service, notify](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body).get<common::MainStatus>();
+            const auto result = service.reportMainStatus(request.path_params.at("deviceId"), body);
+            if (result && result->result == "applied") notify(body.device_id);
+            optionalResponse(response, result, "device_not_found");
+        });
+    });
+
+    server.Post("/api/v1/realtime/devices/:deviceId/modules/:moduleId/status",
+                [service, notify](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body).get<common::ModuleStatus>();
+            const auto result = service.reportModuleStatus(request.path_params.at("deviceId"),
+                                                           request.path_params.at("moduleId"), body);
+            if (result.result == "applied") notify(body.device_id);
+            jsonResponse(response, result);
+        });
+    });
+
+    server.Post("/api/v1/realtime/devices/:deviceId/events",
+                [service, notify](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body).get<common::DeviceEvent>();
+            const auto result = service.reportEvent(request.path_params.at("deviceId"), body);
+            if (result.result == "applied") notify(body.device_id);
+            jsonResponse(response, result);
+        });
+    });
 
     server.Get("/api/v1/devices", [service](const httplib::Request&, httplib::Response& response) {
         handle(response, [&] {
@@ -63,10 +107,12 @@ void register_device_routes(httplib::Server& server, ReadingStore& store) {
         });
     });
 
-    server.Post("/api/v1/devices", [service](const httplib::Request& request, httplib::Response& response) {
+    server.Post("/api/v1/devices", [service, notify](const httplib::Request& request, httplib::Response& response) {
         handle(response, [&] {
             const auto body = nlohmann::json::parse(request.body).get<common::api::DeviceRequest>();
-            jsonResponse(response, service.create(body), 201);
+            const auto result = service.create(body);
+            notify(result.device_id);
+            jsonResponse(response, result, 201);
         });
     });
 
@@ -78,17 +124,22 @@ void register_device_routes(httplib::Server& server, ReadingStore& store) {
     });
 
     server.Put("/api/v1/devices/:deviceId",
-               [service](const httplib::Request& request, httplib::Response& response) {
+               [service, notify](const httplib::Request& request, httplib::Response& response) {
         handle(response, [&] {
             const auto body = nlohmann::json::parse(request.body).get<common::api::UpdateDeviceRequest>();
-            optionalResponse(response, service.update(request.path_params.at("deviceId"), body), "device_not_found");
+            const auto result = service.update(request.path_params.at("deviceId"), body);
+            if (result) notify(request.path_params.at("deviceId"));
+            optionalResponse(response, result, "device_not_found");
         });
     });
 
     server.Delete("/api/v1/devices/:deviceId",
-                  [service](const httplib::Request& request, httplib::Response& response) {
+                  [service, notify](const httplib::Request& request, httplib::Response& response) {
         handle(response, [&] {
-            if (service.remove(request.path_params.at("deviceId"))) response.status = 204;
+            if (service.remove(request.path_params.at("deviceId"))) {
+                notify(request.path_params.at("deviceId"));
+                response.status = 204;
+            }
             else errorResponse(response, 404, "device_not_found");
         });
     });
@@ -110,13 +161,13 @@ void register_device_routes(httplib::Server& server, ReadingStore& store) {
     });
 
     server.Put("/api/v1/devices/:deviceId/modules/:moduleId/thresholds",
-               [service](const httplib::Request& request, httplib::Response& response) {
+               [service, notify](const httplib::Request& request, httplib::Response& response) {
         handle(response, [&] {
             const auto body = nlohmann::json::parse(request.body).get<common::api::ModuleThresholds>();
-            optionalResponse(response,
-                service.updateThresholds(request.path_params.at("deviceId"),
-                                         request.path_params.at("moduleId"), body),
-                "module_not_found");
+            const auto result = service.updateThresholds(request.path_params.at("deviceId"),
+                                                          request.path_params.at("moduleId"), body);
+            if (result) notify(request.path_params.at("deviceId"));
+            optionalResponse(response, result, "module_not_found");
         });
     });
 }

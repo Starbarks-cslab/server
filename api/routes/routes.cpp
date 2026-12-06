@@ -22,7 +22,8 @@ constexpr char kOpenApiDocument[] = R"json({
   "tags": [
     { "name": "System", "description": "Health and service readiness." },
     { "name": "Users", "description": "User records, authentication identity, and capsule budgets." },
-    { "name": "Devices", "description": "Device records, warnings, and module configuration." }
+    { "name": "Devices", "description": "Device records, warnings, and module configuration." },
+    { "name": "Realtime", "description": "REST transport for device observations and immutable operation outcomes" }
   ],
   "components": {
     "securitySchemes": {
@@ -34,6 +35,76 @@ constexpr char kOpenApiDocument[] = R"json({
       }
     },
     "schemas": {
+      "RealtimeResult": {
+        "type": "object",
+        "required": ["result"],
+        "properties": { "result": { "type": "string", "enum": ["applied", "stale", "duplicate"] } }
+      },
+      "MainStatus": {
+        "type": "object", "additionalProperties": false,
+        "required": ["dispenserId", "timestamp", "connection", "fault"],
+        "properties": {
+          "dispenserId": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "connection": { "type": "string", "enum": ["primary", "fallback", "offline"] },
+          "fault": { "type": "string", "minLength": 1, "description": "none or a main fault code" }
+        }
+      },
+      "ModuleStatus": {
+        "type": "object", "additionalProperties": false,
+        "required": ["dispenserId", "moduleId", "timestamp", "flavorId", "weightGrams", "state"],
+        "properties": {
+          "dispenserId": { "type": "string" }, "moduleId": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "flavorId": { "type": "string" },
+          "weightGrams": { "type": "number", "minimum": 0 },
+          "state": { "type": "string", "enum": ["idle", "dispensing", "fault"] },
+          "fault": { "type": "string", "description": "Required only when state is fault" }
+        }
+      },
+      "OperationEvent": {
+        "type": "object", "additionalProperties": false,
+        "required": ["eventId", "dispenserId", "moduleId", "timestamp", "kind", "flavorId", "quantity"],
+        "properties": {
+          "eventId": { "type": "string", "description": "Immutable deduplication ID; reuse unchanged on retry" },
+          "dispenserId": { "type": "string" }, "moduleId": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "kind": { "type": "string", "enum": ["dispenseSucceeded", "dispenseFailed", "refillConfirmed", "faultRaised", "faultCleared"] },
+          "cardIdentifier": { "type": "string", "description": "Required for dispense outcomes only" },
+          "flavorId": { "type": "string" },
+          "quantity": { "type": "integer", "minimum": 0, "description": "1 for success, positive refill count, otherwise 0" },
+          "fault": { "type": "string" }
+        }
+      },
+      "RealtimeSnapshot": {
+        "type": "object", "required": ["device", "modules"],
+        "properties": {
+          "device": {
+            "allOf": [{ "$ref": "#/components/schemas/Device" }, {
+              "type": "object",
+              "properties": {
+                "connection": { "type": "string" }, "fault": { "type": "string" },
+                "lastStatus": { "type": "string", "format": "date-time" },
+                "serviceState": { "type": "string", "enum": ["enabled", "disabled"] }
+              }
+            }]
+          },
+          "modules": { "type": "array", "items": {
+            "type": "object",
+            "required": ["moduleId", "flavorId", "unitWeight", "sensorTolerance", "lowStockThreshold", "verificationIntervalSeconds", "retryLimit", "stockState", "state"],
+            "properties": {
+              "moduleId": { "type": "string" }, "flavorId": { "type": "string" },
+              "unitWeight": { "type": "number" }, "sensorTolerance": { "type": "number" },
+              "lowStockThreshold": { "type": "integer" }, "verificationIntervalSeconds": { "type": "integer" },
+              "retryLimit": { "type": "integer" }, "stockState": { "type": "string" },
+              "state": { "type": "string" }, "fault": { "type": "string" },
+              "weightGrams": { "type": "number" },
+              "weightObservedAt": { "type": "string", "format": "date-time" },
+              "lastStatus": { "type": "string", "format": "date-time" }
+            }
+          }}
+        }
+      },
       "Health": {
         "type": "object",
         "required": ["up", "ready", "uptime_seconds", "checks"],
@@ -178,6 +249,66 @@ constexpr char kOpenApiDocument[] = R"json({
     }
   },
   "paths": {
+    "/api/v1/realtime/devices/{deviceId}/status": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+      "get": {
+        "summary": "Read device state and module configuration", "tags": ["Realtime"],
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Latest persisted observations; stock is derived from module weight, not stored as a counter.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeSnapshot" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "post": {
+        "summary": "Publish main controller status", "tags": ["Realtime"],
+        "description": "Requires a registered device and matching dispenserId. Only strictly newer observations are applied. A main fault disables service; none enables it.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MainStatus" } } } },
+        "responses": {
+          "200": { "description": "Applied or stale observation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/realtime/devices/{deviceId}/modules/{moduleId}/status": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }, { "$ref": "#/components/parameters/ModuleId" }],
+      "post": {
+        "summary": "Publish module weight and health", "tags": ["Realtime"],
+        "description": "IDs and flavor must match a registered attachment. Stock is floor(max(0, weightGrams - sensorTolerance) / unitWeight). Only observations newer than previous weights and operation events are applied; low-stock warnings are reconciled.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModuleStatus" } } } },
+        "responses": {
+          "200": { "description": "Applied or stale observation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/realtime/devices/{deviceId}/events": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+      "post": {
+        "summary": "Report a confirmed machine operation", "tags": ["Realtime"],
+        "description": "The server does not authorize or command dispensing. Successful outcomes decrement the resolved user's budget once; failures never charge. Refill events never increment measured stock. Retries with identical event IDs/data are deduplicated; changed data is rejected. Publish a newer weight observation after the event.",
+        "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OperationEvent" } } } },
+        "responses": {
+          "200": { "description": "Applied or duplicate event.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Check API health",
@@ -452,7 +583,8 @@ constexpr char kSwaggerUiPage[] = R"html(<!doctype html>
 }  // namespace
 
 void register_api_routes(httplib::Server& server, const auth::Authorizer& authorizer,
-                         ReadingStore& store, std::chrono::steady_clock::time_point started_at) {
+                         ReadingStore& store, std::chrono::steady_clock::time_point started_at,
+                         std::function<void(const std::string&)> device_changed) {
     server.set_pre_routing_handler([&authorizer](const httplib::Request& request, httplib::Response& response) {
         
         if (request.path != "/api/v1" && !request.path.starts_with("/api/v1/")) {
@@ -469,7 +601,7 @@ void register_api_routes(httplib::Server& server, const auth::Authorizer& author
     });
 
     register_user_routes(server, store);
-    register_device_routes(server, store);
+    register_device_routes(server, store, std::move(device_changed));
 
     server.Get("/health", [&store, started_at](const httplib::Request&, httplib::Response& response) {
         

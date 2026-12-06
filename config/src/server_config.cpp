@@ -24,5 +24,21 @@ ServerConfig load_server_config(const std::string& path) {
     }
     config.port = static_cast<std::uint16_t>(port);
 
+    auto& mqtt = config.mqtt;
+    if (reader.has("mqtt", "enabled")) mqtt.enabled = reader.get_bool("mqtt", "enabled");
+    if (reader.has("mqtt", "host")) mqtt.host = reader.get("mqtt", "host");
+    if (reader.has("mqtt", "client_id")) mqtt.client_id = reader.get("mqtt", "client_id");
+    if (reader.has("mqtt", "port")) {
+        const int value = reader.get_int("mqtt", "port");
+        if (value < 1 || value > 65535) throw std::invalid_argument("[mqtt] port must be between 1 and 65535");
+        mqtt.port = static_cast<std::uint16_t>(value);
+    }
+    if (reader.has("mqtt", "keepalive_seconds")) mqtt.keepalive_seconds = reader.get_int("mqtt", "keepalive_seconds");
+    if (reader.has("mqtt", "heartbeat_seconds")) mqtt.heartbeat_seconds = reader.get_int("mqtt", "heartbeat_seconds");
+    if (mqtt.host.empty() || mqtt.client_id.empty() || mqtt.keepalive_seconds < 5 ||
+        mqtt.heartbeat_seconds < 1) {
+        throw std::invalid_argument("Invalid MQTT host, client ID, keepalive, or heartbeat interval");
+    }
+
     return config;
 }

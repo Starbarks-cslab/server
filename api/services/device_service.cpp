@@ -184,3 +184,47 @@ DeviceService::StatusResult DeviceService::processModuleStatus(const common::Mod
                   status.device_id, status.module_id, status.timestamp);
     return StatusResult::Stale;
 }
+
+std::optional<common::api::RealtimeResult> DeviceService::reportMainStatus(
+    const std::string& device_id, const common::MainStatus& status) const {
+    if (status.device_id != device_id) {
+        throw std::invalid_argument("Main status does not match device");
+    }
+    if (!store_.findDevice(status.device_id)) {
+        spdlog::debug("Cannot record status for missing device {}", status.device_id);
+        return std::nullopt;
+    }
+    const auto result = store_.recordMainStatus(status);
+    spdlog::debug("{} main status for device {} at {}",
+                 result == ReadingStore::StatusResult::Applied ? "Accepted" : "Ignored stale",
+                 status.device_id, status.timestamp);
+    return common::api::RealtimeResult{result == ReadingStore::StatusResult::Applied ? "applied" : "stale"};
+}
+
+common::api::RealtimeResult DeviceService::reportModuleStatus(
+    const std::string& device_id, const std::string& module_id, const common::ModuleStatus& status) const {
+    if (status.device_id != device_id || status.module_id != module_id) {
+        throw std::invalid_argument("Module status does not match device module");
+    }
+    const auto result = processModuleStatus(status);
+    return {result == StatusResult::Applied ? "applied" : "stale"};
+}
+
+common::api::RealtimeResult DeviceService::reportEvent(
+    const std::string& device_id, const common::DeviceEvent& event) const {
+    if (event.device_id != device_id) {
+        throw std::invalid_argument("Event does not match device");
+    }
+    const auto result = processEvent(event);
+    return {result == EventResult::Applied ? "applied" : "duplicate"};
+}
+
+std::optional<common::api::RealtimeSnapshot> DeviceService::realtimeSnapshot(const std::string& device_id) const {
+    const auto device = store_.findDevice(device_id);
+    if (!device) {
+        spdlog::debug("Cannot read realtime state for missing device {}", device_id);
+        return std::nullopt;
+    }
+    spdlog::debug("Read realtime state for device {}", device_id);
+    return common::api::RealtimeSnapshot{*device, store_.listModules(device_id)};
+}

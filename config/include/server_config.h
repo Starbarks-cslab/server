@@ -4,6 +4,14 @@
 #include <string>
 
 struct ServerConfig {
+    struct MqttSettings {
+        bool enabled = false;
+        std::string host = "127.0.0.1";
+        uint16_t port = 1883;
+        std::string client_id = "cslab-server";
+        int keepalive_seconds = 30;
+        int heartbeat_seconds = 10;
+    };
     
     ///< Path to the database file.
     std::string database_path;
@@ -11,6 +19,7 @@ struct ServerConfig {
     uint16_t port;
     ///< Reset and seed the database at startup.
     bool bootstrap = false;
+    MqttSettings mqtt;
 };
 
 ServerConfig load_server_config(const std::string& path);

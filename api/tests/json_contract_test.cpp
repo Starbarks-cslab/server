@@ -131,4 +131,57 @@ TEST(JsonContracts, RejectsInvalidWeightsAndThresholdsWithoutMutatingOutput) {
     EXPECT_THROW(invalid.get<common::Module>(), std::exception);
 }
 
+TEST(JsonContracts, SharesRealtimeStatusAndSnapshotWireFormats) {
+    for (const auto& result : {"applied", "stale", "duplicate"}) {
+        const common::api::RealtimeResult response{result};
+        EXPECT_EQ(Json(response), (Json{{"result", result}}));
+        expectRoundTrip(response);
+    }
+    const Json status = Json::parse(
+        R"({"dispenserId":"d1","timestamp":"2026-12-06T10:00:00Z","connection":"primary","fault":"none"})");
+    const auto parsed = status.get<common::MainStatus>();
+    EXPECT_EQ(Json(parsed), status);
+    expectRoundTrip(parsed);
+    const common::api::RealtimeSnapshot snapshot{
+        common::Device{"d1", "Coffee"},
+        {common::Module{"m1", "espresso", 5, 10.0, 0.5, 60, 2}}
+    };
+    const Json wire = snapshot;
+    EXPECT_EQ(wire, (Json{{"device", snapshot.device}, {"modules", snapshot.modules}}));
+    expectRoundTrip(snapshot);
+}
+
+TEST(JsonContracts, RejectsInvalidRealtimeContractsWithoutMutatingOutput) {
+    EXPECT_THROW(Json::parse(R"({"result":"success"})").get<common::api::RealtimeResult>(), std::exception);
+    common::MainStatus target{"d1", "2026-12-06T10:00:00Z", "primary", "none"};
+    const auto original = target;
+    const Json valid = target;
+    for (const auto& field : {"dispenserId", "timestamp", "connection", "fault"}) {
+        auto missing = valid;
+        missing.erase(field);
+        EXPECT_THROW(missing.get_to(target), std::exception);
+        EXPECT_EQ(target, original);
+    }
+    auto invalid = valid;
+    invalid["connection"] = "unknown";
+    EXPECT_THROW(invalid.get_to(target), std::exception);
+    EXPECT_EQ(target, original);
+    invalid = valid;
+    invalid["fault"] = "";
+    EXPECT_THROW(invalid.get<common::MainStatus>(), std::exception);
+    invalid = valid;
+    invalid["stock"] = 10;
+    EXPECT_THROW(invalid.get<common::MainStatus>(), std::exception);
+    common::api::RealtimeSnapshot snapshot{common::Device{"d1", "Coffee"}, {}};
+    const auto original_snapshot = snapshot;
+    invalid = snapshot;
+    invalid["modules"] = Json::object();
+    EXPECT_THROW(invalid.get_to(snapshot), std::exception);
+    EXPECT_EQ(snapshot, original_snapshot);
+    invalid = snapshot;
+    invalid["modules"] = Json::array({Json::object()});
+    EXPECT_THROW(invalid.get_to(snapshot), std::exception);
+    EXPECT_EQ(snapshot, original_snapshot);
+}
+
 } // namespace

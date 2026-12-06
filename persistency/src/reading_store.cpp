@@ -466,6 +466,7 @@ bool ReadingStore::detachModule(const std::string& device_id, const std::string&
 }
 
 ReadingStore::EventResult ReadingStore::recordEvent(const common::DeviceEvent& e) {
+    DatabaseLock lock(m_database);
     Transaction tx(m_database);
     if (const auto existing = findEvent(e.event_id)) {
         if (*existing != e) throw std::invalid_argument("Event ID is already used by different data");
@@ -561,6 +562,7 @@ std::vector<common::DeviceEvent> ReadingStore::listEvents(const std::string& dev
 }
 
 ReadingStore::StatusResult ReadingStore::recordModuleStatus(const common::ModuleStatus& status) {
+    DatabaseLock lock(m_database);
     if (!std::isfinite(status.weight_grams) || status.weight_grams < 0 ||
         (status.state != "idle" && status.state != "dispensing" && status.state != "fault") ||
         ((status.state == "fault") != status.fault.has_value())) {
@@ -628,6 +630,28 @@ ReadingStore::StatusResult ReadingStore::recordModuleStatus(const common::Module
     }
     tx.commit();
     return StatusResult::Applied;
+}
+
+ReadingStore::StatusResult ReadingStore::recordMainStatus(const common::MainStatus& status) {
+    DatabaseLock lock(m_database);
+    if ((status.connection != "primary" && status.connection != "fallback" && status.connection != "offline") ||
+        status.fault.empty() || status.fault.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Invalid main status");
+    }
+    const auto valid = one(m_database, "SELECT julianday(?1) IS NOT NULL",
+                           [](Statement& s) { return s.integer(0); }, status.timestamp);
+    if (!valid || !*valid) throw std::invalid_argument("Invalid main status timestamp");
+    Transaction tx(m_database);
+    const auto device = findDevice(status.device_id);
+    if (!device) throw std::invalid_argument("Unknown device");
+    const int changed = change(m_database,
+        "UPDATE devices SET connection=?2,fault=?3,last_status=?4,service_state=?5 "
+        "WHERE device_id=?1 AND (last_status IS NULL OR julianday(?4)>julianday(last_status))",
+        status.device_id, status.connection,
+        status.fault == "none" ? std::optional<std::string>{} : status.fault,
+        status.timestamp, std::string(status.fault == "none" ? "enabled" : "disabled"));
+    tx.commit();
+    return changed ? StatusResult::Applied : StatusResult::Stale;
 }
 
 void ReadingStore::saveWarning(const common::Warning& w) {

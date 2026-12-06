@@ -50,3 +50,25 @@ TEST(ServerConfig, AcceptsLargestValidPort) {
 
     EXPECT_EQ(config.port, 65535);
 }
+
+TEST(ServerConfig, LoadsMqttSettingsAndRejectsInvalidValues) {
+    const auto path = write_ini("mqtt_server.ini", "users.sqlite3", "18080");
+    {
+        std::ofstream out(path, std::ios::app);
+        out << "[mqtt]\nenabled = true\nhost = broker\nport = 1884\n"
+               "client_id = server-1\nkeepalive_seconds = 20\nheartbeat_seconds = 5\n";
+    }
+    const auto config = load_server_config(path);
+    EXPECT_TRUE(config.mqtt.enabled);
+    EXPECT_EQ(config.mqtt.host, "broker");
+    EXPECT_EQ(config.mqtt.port, 1884);
+    EXPECT_EQ(config.mqtt.client_id, "server-1");
+    EXPECT_EQ(config.mqtt.heartbeat_seconds, 5);
+
+    const auto invalid = write_ini("mqtt_invalid.ini", "users.sqlite3", "18080");
+    {
+        std::ofstream out(invalid, std::ios::app);
+        out << "[mqtt]\nport = 65536\n";
+    }
+    EXPECT_THROW(load_server_config(invalid), std::invalid_argument);
+}
