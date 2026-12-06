@@ -1,6 +1,7 @@
 #include "routes.h"
 #include "authorizer.h"
 #include "common/json.h"
+#include "device_service.h"
 #include "reading_store.h"
 
 #include <httplib.h>
@@ -271,20 +272,208 @@ TEST(ApiRoutes, ManagesUsersAndBudgetsThroughTheService) {
     EXPECT_EQ(deleted_card->status, 401);
 }
 
-TEST(ApiRoutes, DocumentsUserEndpointsAndCardSecurity) {
+TEST(ApiRoutes, ManagesDevicesWarningsAndModuleThresholds) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
+
+    auto device = *server.store().findDevice("demo-dispenser");
+    device.connection = "fallback";
+    device.fault = "sensor";
+    device.last_status = "status";
+    device.service_state = "disabled";
+    ASSERT_TRUE(server.store().updateDevice(device));
+    server.store().saveWarning({"warning-1", "demo-dispenser", std::nullopt, "LOW_STOCK", "active",
+                                "Stock is below threshold", "2026-12-05T00:00:00Z",
+                                "2026-12-05T00:00:01Z"});
+
+    const auto listed = client.Get("/api/v1/devices", admin);
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200);
+    const auto devices = nlohmann::json::parse(listed->body).at("items");
+    ASSERT_EQ(devices.size(), 1U);
+    EXPECT_EQ(devices.front(), (nlohmann::json{{"deviceId", "demo-dispenser"}, {"name", "Demo Dispenser"}}));
+
+    const auto denied = client.Get("/api/v1/devices", user);
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->status, 403);
+
+    const auto created = client.Post("/api/v1/devices", admin,
+        R"({"deviceId":"extra-dispenser","name":"Extra Dispenser"})", "application/json");
+    ASSERT_TRUE(created);
+    EXPECT_EQ(created->status, 201);
+    EXPECT_EQ(nlohmann::json::parse(created->body),
+              (nlohmann::json{{"deviceId", "extra-dispenser"}, {"name", "Extra Dispenser"}}));
+    const auto duplicate = client.Post("/api/v1/devices", admin,
+        R"({"deviceId":"extra-dispenser","name":"Duplicate"})", "application/json");
+    ASSERT_TRUE(duplicate);
+    EXPECT_EQ(duplicate->status, 409);
+
+    const auto found = client.Get("/api/v1/devices/demo-dispenser", admin);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(found->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(found->body).at("name"), "Demo Dispenser");
+    const auto updated = client.Put("/api/v1/devices/demo-dispenser", admin,
+        R"({"name":"Renamed Dispenser"})", "application/json");
+    ASSERT_TRUE(updated);
+    EXPECT_EQ(updated->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(updated->body).at("name"), "Renamed Dispenser");
+    const auto stored = server.store().findDevice("demo-dispenser");
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->connection, "fallback");
+    EXPECT_EQ(stored->fault, "sensor");
+    EXPECT_EQ(stored->last_status, "status");
+    EXPECT_EQ(stored->service_state, "disabled");
+
+    const auto warnings = client.Get("/api/v1/devices/demo-dispenser/warnings", user);
+    ASSERT_TRUE(warnings);
+    ASSERT_EQ(warnings->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(warnings->body).at("items"),
+              nlohmann::json::array({{{"type", "LOW_STOCK"}, {"status", "ACTIVE"},
+                                      {"message", "Stock is below threshold"}}}));
+    const auto missing_warnings = client.Get("/api/v1/devices/missing/warnings", user);
+    ASSERT_TRUE(missing_warnings);
+    EXPECT_EQ(missing_warnings->status, 404);
+
+    const auto thresholds = client.Get(
+        "/api/v1/devices/demo-dispenser/modules/demo-module-espresso/thresholds", admin);
+    ASSERT_TRUE(thresholds);
+    EXPECT_EQ(thresholds->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(thresholds->body),
+              (nlohmann::json{{"lowStockThreshold", 5}, {"sensorTolerance", 0.5},
+                              {"verificationIntervalSeconds", 60}}));
+    const auto changed_thresholds = client.Put(
+        "/api/v1/devices/demo-dispenser/modules/demo-module-espresso/thresholds", admin,
+        R"({"lowStockThreshold":3,"sensorTolerance":0.75,"verificationIntervalSeconds":90})",
+        "application/json");
+    ASSERT_TRUE(changed_thresholds);
+    EXPECT_EQ(changed_thresholds->status, 200);
+    EXPECT_EQ(nlohmann::json::parse(changed_thresholds->body),
+              (nlohmann::json{{"lowStockThreshold", 3}, {"sensorTolerance", 0.75},
+                              {"verificationIntervalSeconds", 90}}));
+    EXPECT_EQ(server.store().findModule("demo-module-espresso")->unit_weight, 10.0);
+    const auto invalid_thresholds = client.Put(
+        "/api/v1/devices/demo-dispenser/modules/demo-module-espresso/thresholds", admin,
+        R"({"lowStockThreshold":3,"sensorTolerance":-1,"verificationIntervalSeconds":90})",
+        "application/json");
+    ASSERT_TRUE(invalid_thresholds);
+    EXPECT_EQ(invalid_thresholds->status, 400);
+    const auto wrong_device = client.Get(
+        "/api/v1/devices/extra-dispenser/modules/demo-module-espresso/thresholds", admin);
+    ASSERT_TRUE(wrong_device);
+    EXPECT_EQ(wrong_device->status, 404);
+
+    const auto missing_update = client.Put("/api/v1/devices/missing", admin,
+        R"({"name":"Missing"})", "application/json");
+    ASSERT_TRUE(missing_update);
+    EXPECT_EQ(missing_update->status, 404);
+    const auto deleted = client.Delete("/api/v1/devices/extra-dispenser", admin);
+    ASSERT_TRUE(deleted);
+    EXPECT_EQ(deleted->status, 204);
+    const auto referenced_delete = client.Delete("/api/v1/devices/demo-dispenser", admin);
+    ASSERT_TRUE(referenced_delete);
+    EXPECT_EQ(referenced_delete->status, 409);
+}
+
+TEST(DeviceService, RecordsDispenseEventsAndProcessesPeriodicModuleStatus) {
+    RunningApiServer server;
+    auto module = *server.store().findModule("demo-module-espresso");
+    module.lowstock_threshold = 9;
+    module.weight_grams = 100.0;
+    module.weight_observed_at = "2026-12-05T00:00:00Z";
+    module.stock_state = "confirmed";
+    module.state = "idle";
+    ASSERT_TRUE(server.store().updateModule(module));
+
+    DeviceService service(server.store());
+    const common::DeviceEvent dispense{"event-1", "demo-dispenser", "demo-module-espresso",
+        common::EventType::DispenseSucceeded, "2026-12-05T00:00:02Z", "DEMO-USER-CARD", std::nullopt,
+        "espresso", 1, std::nullopt};
+    EXPECT_EQ(service.processEvent(dispense), DeviceService::EventResult::Applied);
+    EXPECT_EQ(server.store().findModule("demo-module-espresso")->weight_grams, 100.0);
+    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 9);
+    EXPECT_FALSE(server.store().findWarning("system-demo-module-espresso-LOW_STOCK"));
+
+    EXPECT_EQ(service.processEvent(dispense), DeviceService::EventResult::Duplicate);
+    EXPECT_EQ(server.store().findModule("demo-module-espresso")->weight_grams, 100.0);
+    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 9);
+    auto unknown_card = dispense;
+    unknown_card.event_id = "event-unknown-card";
+    unknown_card.card_identifier = "UNKNOWN-CARD";
+    EXPECT_THROW(service.processEvent(unknown_card), std::invalid_argument);
+    EXPECT_FALSE(server.store().findEvent("event-unknown-card"));
+    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 9);
+    ASSERT_TRUE(server.store().updateUserCard("demo-user", "UPDATED-DEMO-USER-CARD"));
+    EXPECT_EQ(service.processEvent(dispense), DeviceService::EventResult::Duplicate);
+
+    const common::DeviceEvent refill{"event-2", "demo-dispenser", "demo-module-espresso",
+        common::EventType::RefillConfirmed, "2026-12-05T00:00:03Z", std::nullopt, std::nullopt,
+        "espresso", 3, std::nullopt};
+    EXPECT_EQ(service.processEvent(refill), DeviceService::EventResult::Applied);
+    EXPECT_EQ(server.store().findModule("demo-module-espresso")->weight_grams, 100.0);
+    EXPECT_FALSE(server.store().findWarning("system-demo-module-espresso-LOW_STOCK"));
+
+    const common::DeviceEvent fault{"event-3", "demo-dispenser", "demo-module-espresso",
+        common::EventType::FaultRaised, "2026-12-05T00:00:04Z", std::nullopt, std::nullopt,
+        "espresso", 0, "sensor"};
+    EXPECT_EQ(service.processEvent(fault), DeviceService::EventResult::Applied);
+    EXPECT_EQ(server.store().findWarning("system-demo-module-espresso-FAULT")->status, "active");
+    auto cleared_fault = fault;
+    cleared_fault.event_id = "event-4";
+    cleared_fault.event_type = common::EventType::FaultCleared;
+    cleared_fault.timestamp = "2026-12-05T00:00:05Z";
+    cleared_fault.fault.reset();
+    EXPECT_EQ(service.processEvent(cleared_fault), DeviceService::EventResult::Applied);
+    EXPECT_EQ(server.store().findWarning("system-demo-module-espresso-FAULT")->status, "resolved");
+
+    const common::ModuleStatus low_status{"demo-dispenser", "demo-module-espresso",
+        "2026-12-05T00:00:06Z", "espresso", 5.0, "idle", std::nullopt};
+    EXPECT_EQ(service.processModuleStatus(low_status), DeviceService::StatusResult::Applied);
+    EXPECT_EQ(server.store().findModule("demo-module-espresso")->weight_grams, 5.0);
+    EXPECT_EQ(server.store().findWarning("system-demo-module-espresso-LOW_STOCK")->status, "active");
+    EXPECT_EQ(service.processModuleStatus(low_status), DeviceService::StatusResult::Stale);
+    auto replenished = low_status;
+    replenished.timestamp = "2026-12-05T00:00:07Z";
+    replenished.weight_grams = 110.0;
+    EXPECT_EQ(service.processModuleStatus(replenished), DeviceService::StatusResult::Applied);
+    EXPECT_EQ(server.store().findWarning("system-demo-module-espresso-LOW_STOCK")->status, "resolved");
+}
+
+TEST(ApiRoutes, DocumentsApiEndpointsAndCardSecurity) {
     RunningApiServer server;
     httplib::Client client("127.0.0.1", server.port());
     const auto response = client.Get("/openapi.json");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 200);
     const auto spec = nlohmann::json::parse(response->body);
+    EXPECT_EQ(spec.at("tags"),
+              nlohmann::json::array({
+                  {{"name", "System"}, {"description", "Health and service readiness."}},
+                  {{"name", "Users"}, {"description", "User records, authentication identity, and capsule budgets."}},
+                  {{"name", "Devices"}, {"description", "Device records, warnings, and module configuration."}}
+              }));
     const auto& paths = spec.at("paths");
+    EXPECT_EQ(paths.at("/health").at("get").at("tags"), nlohmann::json::array({"System"}));
     for (const auto& operation : {
              std::pair{"/api/v1/users", "get"}, std::pair{"/api/v1/users", "post"},
              std::pair{"/api/v1/users/{userId}", "get"}, std::pair{"/api/v1/users/{userId}", "put"},
              std::pair{"/api/v1/users/{userId}", "delete"}, std::pair{"/api/v1/users/me/budget", "get"},
              std::pair{"/api/v1/users/{userId}/budget", "put"}}) {
         const auto& endpoint = paths.at(operation.first).at(operation.second);
+        EXPECT_EQ(endpoint.at("tags"), nlohmann::json::array({"Users"}));
+        EXPECT_EQ(endpoint.at("security").at(0).at("CardIdentifier"), nlohmann::json::array());
+    }
+    for (const auto& operation : {
+             std::pair{"/api/v1/devices", "get"}, std::pair{"/api/v1/devices", "post"},
+             std::pair{"/api/v1/devices/{deviceId}", "get"},
+             std::pair{"/api/v1/devices/{deviceId}", "put"},
+             std::pair{"/api/v1/devices/{deviceId}", "delete"},
+             std::pair{"/api/v1/devices/{deviceId}/warnings", "get"},
+             std::pair{"/api/v1/devices/{deviceId}/modules/{moduleId}/thresholds", "get"},
+             std::pair{"/api/v1/devices/{deviceId}/modules/{moduleId}/thresholds", "put"}}) {
+        const auto& endpoint = paths.at(operation.first).at(operation.second);
+        EXPECT_EQ(endpoint.at("tags"), nlohmann::json::array({"Devices"}));
         EXPECT_EQ(endpoint.at("security").at(0).at("CardIdentifier"), nlohmann::json::array());
     }
     EXPECT_EQ(spec.at("components").at("securitySchemes").at("CardIdentifier").at("name"),
@@ -466,25 +655,20 @@ TEST(ApiRoutes, ConcurrentCardAndBudgetUpdatesPreserveBothFields) {
     EXPECT_EQ(user->capsule_budget, 20);
 }
 
-TEST(ApiRoutes, PreservesReferencedUsersAndPendingBudgetReservations) {
+TEST(ApiRoutes, AllowsBudgetUpdatesAndPreservesUsersReferencedByDispenseEvents) {
     RunningApiServer server;
-    auto module = *server.store().findModule("demo-module-espresso");
-    module.weight_grams = 100;
-    module.weight_observed_at = "2026-12-05T00:00:00Z";
-    module.stock_state = "confirmed";
-    module.state = "idle";
-    ASSERT_TRUE(server.store().updateModule(module));
-    ASSERT_EQ(server.store().registerRequest({"request-1", "demo-dispenser", "demo-module-espresso",
-                                              "espresso", "demo-user", "2026-12-05T00:00:01Z"}),
-              ReadingStore::RequestResult::Registered);
+    DeviceService service(server.store());
+    ASSERT_EQ(service.processEvent({"event-1", "demo-dispenser", "demo-module-espresso",
+                  common::EventType::DispenseSucceeded, "2026-12-05T00:00:02Z",
+                  "DEMO-USER-CARD", std::nullopt, "espresso", 1, std::nullopt}),
+              DeviceService::EventResult::Applied);
     httplib::Client client("127.0.0.1", server.port());
     const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
     const auto budget = client.Put("/api/v1/users/demo-user/budget", admin,
                                    R"({"capsuleBudget":0})", "application/json");
     ASSERT_TRUE(budget);
-    EXPECT_EQ(budget->status, 400);
-    EXPECT_EQ(nlohmann::json::parse(budget->body).at("error"), "budget_below_reservations");
-    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 10);
+    EXPECT_EQ(budget->status, 200);
+    EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 0);
     try {
         server.store().deleteUser("demo-user");
         FAIL() << "Expected a foreign-key constraint";

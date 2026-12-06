@@ -3,8 +3,10 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -126,7 +128,8 @@ template <typename... Args>
 int change(sqlite3* db, const char* sql, const Args&... args) {
     Statement statement(db, sql);
     statement.bindAll(args...);
-    if (statement.step()) throw PersistenceError(SQLITE_MISUSE, "Unexpected result from update");
+    if (statement.step()) 
+        throw PersistenceError(SQLITE_MISUSE, "Unexpected result from update");
     return sqlite3_changes(db);
 }
 
@@ -173,13 +176,10 @@ common::Module readModule(Statement& s) {
             s.integer(6), s.optionalReal(7), s.optionalText(8), s.text(9), s.text(10),
             s.optionalText(11), s.optionalText(12)};
 }
-common::DispenseRequest readRequest(Statement& s) {
-    return {s.text(0), s.text(1), s.text(2), s.text(3), s.text(4), s.text(5), s.text(6)};
-}
 common::DeviceEvent readEvent(Statement& s) {
     return {s.text(0), s.text(1), s.text(2), common::event_type_from_string(s.text(3)),
-            s.text(4), s.optionalText(5), s.optionalText(6), s.text(7), s.integer(8),
-            s.optionalText(9)};
+            s.text(4), std::nullopt, s.optionalText(5), s.text(6), s.integer(7),
+            s.optionalText(8)};
 }
 common::Warning readWarning(Statement& s) {
     return {s.text(0), s.text(1), s.optionalText(2), s.text(3), s.text(4), s.text(5),
@@ -226,21 +226,7 @@ ReadingStore::ReadingStore(const std::string& path) {
         }
         execute_sql(m_database, "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
         Transaction transaction(m_database);
-        const auto version = one(m_database, "PRAGMA user_version",
-                                 [](Statement& s) { return s.integer(0); });
-        if (!version) throw PersistenceError(SQLITE_ERROR, "Cannot read schema version");
-        if (*version == 0) {
-            const auto tables = one(m_database,
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-                [](Statement& s) { return s.integer(0); });
-            if (!tables || *tables != 0) {
-                throw PersistenceError(SQLITE_SCHEMA, "Cannot initialize an existing unversioned database");
-            }
-            execute_sql(m_database, dispenser_schema);
-            execute_sql(m_database, "PRAGMA user_version=1");
-        } else if (*version != 1) {
-            throw PersistenceError(SQLITE_SCHEMA, "Unsupported database schema version");
-        }
+        execute_sql(m_database, dispenser_schema);
         transaction.commit();
     } catch (...) {
         sqlite3_close(m_database);
@@ -262,7 +248,6 @@ void ReadingStore::bootstrap() {
         "DELETE FROM device_events;"
         "DELETE FROM warnings;"
         "DELETE FROM admin_actions;"
-        "DELETE FROM dispense_requests;"
         "DELETE FROM device_modules;"
         "DELETE FROM modules;"
         "DELETE FROM flavors;"
@@ -286,16 +271,9 @@ void ReadingStore::createUser(const common::User& u) {
            u.id, u.name, u.nfc_key, u.capsule_budget, u.is_admin, u.is_active);
 }
 bool ReadingStore::updateUser(const common::User& u) {
-    Transaction tx(m_database);
-    const int changed = change(m_database,
-        "UPDATE users SET name=?2,nfc_key=?3,capsule_budget=?4,is_admin=?5,is_active=?6 "
-        "WHERE id=?1 AND ?4 >= (SELECT COUNT(*) FROM dispense_requests WHERE user_id=?1 AND status='pending')",
-        u.id, u.name, u.nfc_key, u.capsule_budget, u.is_admin, u.is_active);
-    if (!changed && findUser(u.id)) {
-        throw std::invalid_argument("Budget cannot be lower than pending reservations");
-    }
-    tx.commit();
-    return changed != 0;
+    return change(m_database,
+        "UPDATE users SET name=?2,nfc_key=?3,capsule_budget=?4,is_admin=?5,is_active=?6 WHERE id=?1",
+        u.id, u.name, u.nfc_key, u.capsule_budget, u.is_admin, u.is_active) != 0;
 }
 std::optional<common::User> ReadingStore::updateUserCard(const std::string& id, const std::string& card) {
     return updateUserReturning(m_database,
@@ -317,8 +295,7 @@ std::optional<common::User> ReadingStore::updateUserDetails(
 }
 std::optional<common::User> ReadingStore::setUserBudget(const std::string& id, std::int64_t budget) {
     return updateUserReturning(m_database,
-        "UPDATE users SET capsule_budget=?2 WHERE id=?1 AND ?2 >= "
-        "(SELECT COUNT(*) FROM dispense_requests WHERE user_id=?1 AND status='pending') "
+        "UPDATE users SET capsule_budget=?2 WHERE id=?1 "
         "RETURNING id,name,nfc_key,capsule_budget,is_admin,is_active", id, budget);
 }
 bool ReadingStore::deleteUser(const std::string& id) {
@@ -345,6 +322,11 @@ bool ReadingStore::updateDevice(const common::Device& d) {
     return change(m_database, "UPDATE devices SET name=?2,connection=?3,fault=?4,last_status=?5,service_state=?6 WHERE device_id=?1",
                   d.device_id, d.name, d.connection, d.fault, d.last_status, d.service_state) != 0;
 }
+std::optional<common::Device> ReadingStore::updateDeviceName(const std::string& id, const std::string& name) {
+    return one(m_database, "UPDATE devices SET name=?2 WHERE device_id=?1 "
+               "RETURNING device_id,name,connection,fault,last_status,service_state",
+               readDevice, id, name);
+}
 bool ReadingStore::deleteDevice(const std::string& id) {
     return change(m_database, "DELETE FROM devices WHERE device_id=?1", id) != 0;
 }
@@ -369,11 +351,10 @@ bool ReadingStore::updateFlavor(const common::Flavor& f) {
     if (!f.is_active) {
         const auto blocked = one(m_database,
             "SELECT COUNT(*) FROM modules m WHERE m.capsule_id=?1 AND "
-            "(m.stock_state!='confirmed' OR m.weight_grams IS NULL OR m.weight_grams>0 OR "
-            "EXISTS (SELECT 1 FROM dispense_requests r WHERE r.module_id=m.module_id AND r.status='pending'))",
+            "(m.stock_state!='confirmed' OR m.weight_grams IS NULL OR m.weight_grams>0)",
             [](Statement& s) { return s.integer(0); }, f.flavor_id);
         if (!blocked) throw PersistenceError(SQLITE_ERROR, "Cannot check flavor stock");
-        if (*blocked != 0) throw std::invalid_argument("Cannot deactivate a flavor with stock or pending requests");
+        if (*blocked != 0) throw std::invalid_argument("Cannot deactivate a flavor with stock or uncertain inventory");
     }
     const int changed = change(m_database, "UPDATE flavors SET name=?2,is_active=?3 WHERE flavor_id=?1",
                                f.flavor_id, f.name, f.is_active);
@@ -406,13 +387,9 @@ bool ReadingStore::updateModule(const common::Module& m) {
         return false;
     }
     if (previous->capsule_id != m.capsule_id) {
-        const auto pending = one(m_database,
-            "SELECT COUNT(*) FROM dispense_requests WHERE module_id=?1 AND status='pending'",
-            [](Statement& s) { return s.integer(0); }, m.module_id);
-        if (!pending) throw PersistenceError(SQLITE_ERROR, "Cannot count module requests");
         if (previous->stock_state != "confirmed" || !previous->weight_grams ||
-            *previous->weight_grams != 0 || *pending != 0) {
-            throw std::invalid_argument("Cannot change flavor while stock is nonempty, uncertain or reserved");
+            *previous->weight_grams != 0) {
+            throw std::invalid_argument("Cannot change flavor while stock is nonempty or uncertain");
         }
         if (m.stock_state == "confirmed") {
             throw std::invalid_argument("A changed flavor needs a new stock observation");
@@ -451,6 +428,22 @@ bool ReadingStore::updateModule(const common::Module& m) {
     tx.commit();
     return changed != 0;
 }
+std::optional<common::Module> ReadingStore::updateModuleThresholds(
+    const std::string& device_id, const std::string& module_id, std::int64_t lowstock_threshold,
+    double sensor_tolerance, std::int64_t verification_interval_seconds) {
+    if (lowstock_threshold < 0 || !std::isfinite(sensor_tolerance) || sensor_tolerance < 0 ||
+        verification_interval_seconds < 1) {
+        throw std::invalid_argument("Invalid module thresholds");
+    }
+    return one(m_database, "UPDATE modules SET lowstock_threshold=?3,sensor_tolerance=?4,"
+               "verification_interval_seconds=?5 WHERE module_id=?2 AND EXISTS "
+               "(SELECT 1 FROM device_modules WHERE device_id=?1 AND module_id=?2) "
+               "RETURNING module_id,capsule_id,lowstock_threshold,unit_weight,sensor_tolerance,"
+               "verification_interval_seconds,retry_limit,weight_grams,weight_observed_at,stock_state,"
+               "state,fault,last_status",
+               readModule, device_id, module_id, lowstock_threshold, sensor_tolerance,
+               verification_interval_seconds);
+}
 bool ReadingStore::deleteModule(const std::string& id) {
     return change(m_database, "DELETE FROM modules WHERE module_id=?1", id) != 0;
 }
@@ -472,62 +465,6 @@ bool ReadingStore::detachModule(const std::string& device_id, const std::string&
     return change(m_database, "DELETE FROM device_modules WHERE device_id=?1 AND module_id=?2", device_id, module_id) != 0;
 }
 
-ReadingStore::RequestResult ReadingStore::registerRequest(const common::DispenseRequest& r) {
-    if (r.status != "pending") throw std::invalid_argument("New requests must be pending");
-    const auto valid_time = one(m_database, "SELECT julianday(?1) IS NOT NULL",
-                                [](Statement& s) { return s.integer(0); }, r.requested_at);
-    if (!valid_time || !*valid_time) throw std::invalid_argument("Invalid request timestamp");
-    Transaction tx(m_database);
-    if (auto existing = findRequest(r.request_id)) {
-        existing->status = "pending";
-        if (*existing != r) throw std::invalid_argument("Request ID is already used by different data");
-        tx.commit();
-        return RequestResult::Duplicate;
-    }
-    const auto user = findUser(r.user_id);
-    if (!user || !user->is_active) throw std::invalid_argument("Unknown or inactive user");
-    const auto module = one(m_database,
-        "SELECT m.capsule_id FROM modules m JOIN device_modules dm ON dm.module_id=m.module_id "
-        "JOIN devices d ON d.device_id=dm.device_id JOIN flavors f ON f.flavor_id=m.capsule_id "
-        "WHERE dm.device_id=?1 AND m.module_id=?2 AND d.service_state='enabled' AND f.is_active=1 "
-        "AND m.stock_state='confirmed' AND m.state='idle' AND m.weight_grams>=m.unit_weight",
-        [](Statement& s) { return s.text(0); }, r.device_id, r.module_id);
-    if (!module || *module != r.flavor_id) {
-        throw std::invalid_argument("Device or flavor unavailable, mismatched, or stock not confirmed");
-    }
-    const auto reservations = one(m_database,
-        "SELECT COUNT(*) FROM dispense_requests WHERE user_id=?1 AND status='pending'",
-        [](Statement& s) { return s.integer(0); }, r.user_id);
-    if (!reservations) throw PersistenceError(SQLITE_ERROR, "Cannot count budget reservations");
-    if (user->capsule_budget <= *reservations) {
-        tx.commit();
-        return RequestResult::InsufficientBudget;
-    }
-    const auto busy = one(m_database,
-        "SELECT COUNT(*) FROM dispense_requests WHERE module_id=?1 AND status='pending'",
-        [](Statement& s) { return s.integer(0); }, r.module_id);
-    if (!busy) throw PersistenceError(SQLITE_ERROR, "Cannot count module requests");
-    if (*busy != 0) {
-        tx.commit();
-        return RequestResult::ModuleBusy;
-    }
-    change(m_database, "INSERT INTO dispense_requests VALUES (?1,?2,?3,?4,?5,?6,?7)",
-           r.request_id, r.device_id, r.module_id, r.flavor_id, r.user_id, r.requested_at, r.status);
-    tx.commit();
-    return RequestResult::Registered;
-}
-std::optional<common::DispenseRequest> ReadingStore::findRequest(const std::string& id) const {
-    return one(m_database, "SELECT request_id,device_id,module_id,flavor_id,user_id,requested_at,status "
-               "FROM dispense_requests WHERE request_id=?1", readRequest, id);
-}
-std::vector<common::DispenseRequest> ReadingStore::listRequests(const std::string& device_id) const {
-    return many(m_database, "SELECT request_id,device_id,module_id,flavor_id,user_id,requested_at,status "
-                "FROM dispense_requests WHERE device_id=?1 ORDER BY requested_at,request_id", readRequest, device_id);
-}
-bool ReadingStore::cancelRequest(const std::string& id) {
-    return change(m_database, "UPDATE dispense_requests SET status='cancelled' WHERE request_id=?1 AND status='pending'", id) != 0;
-}
-
 ReadingStore::EventResult ReadingStore::recordEvent(const common::DeviceEvent& e) {
     Transaction tx(m_database);
     if (const auto existing = findEvent(e.event_id)) {
@@ -545,47 +482,152 @@ ReadingStore::EventResult ReadingStore::recordEvent(const common::DeviceEvent& e
     if (!flavor || *flavor != e.flavor_id) {
         throw std::invalid_argument("Event does not match the device module's flavor");
     }
+    const auto weight_observation = one(m_database,
+        "SELECT weight_observed_at FROM modules WHERE module_id=?1",
+        [](Statement& s) { return s.optionalText(0); }, e.module_id);
+    if (!weight_observation) throw std::invalid_argument("Event references an unknown module");
+    const auto can_invalidate_weight = one(m_database,
+        "SELECT ?2 IS NULL OR julianday(?1)>=julianday(?2)",
+        [](Statement& s) { return s.integer(0); }, e.timestamp, *weight_observation);
+    if (!can_invalidate_weight) throw PersistenceError(SQLITE_ERROR, "Cannot compare event and status timestamps");
+    const bool newer_than_status = *can_invalidate_weight;
     const bool success = e.event_type == common::EventType::DispenseSucceeded;
     const bool failure = e.event_type == common::EventType::DispenseFailed;
-    if (success || failure) {
-        if (!e.request_id || !e.user_id) throw std::invalid_argument("Dispense outcome requires a request and user");
-        const auto request = findRequest(*e.request_id);
-        if (!request || request->status != "pending" || request->user_id != *e.user_id ||
-            request->device_id != e.device_id || request->module_id != e.module_id ||
-            request->flavor_id != e.flavor_id) {
-            throw std::invalid_argument("Dispense outcome does not match a pending request");
-        }
-        if (success && change(m_database, "UPDATE users SET capsule_budget=capsule_budget-1 "
-                              "WHERE id=?1 AND capsule_budget>=1", *e.user_id) != 1) {
-            throw std::invalid_argument("Insufficient budget for dispense outcome");
-        }
-        change(m_database, "UPDATE dispense_requests SET status=?2 WHERE request_id=?1",
-               *e.request_id, std::string_view(success ? "succeeded" : "failed"));
-        if (failure) change(m_database, "UPDATE devices SET service_state='disabled' WHERE device_id=?1", e.device_id);
+    const bool refill = e.event_type == common::EventType::RefillConfirmed;
+    if (e.card_identifier) {
+        throw std::invalid_argument("Card identifiers must be resolved by the device service");
     }
-    change(m_database, "INSERT INTO device_events VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+    if (success || failure) {
+        if (!e.user_id) throw std::invalid_argument("Dispense outcome requires a resolved user");
+        if (!findUser(*e.user_id)) throw std::invalid_argument("Dispense outcome references an unknown user");
+        if (success && change(m_database,
+                "UPDATE users SET capsule_budget=MAX(0,capsule_budget-1) WHERE id=?1", *e.user_id) != 1)
+            throw PersistenceError(SQLITE_ERROR, "Could not update dispense accounting");
+    } else if (e.user_id) {
+        throw std::invalid_argument("Only dispense outcomes may be associated with a user");
+    }
+    change(m_database, "INSERT INTO device_events VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
            e.event_id, e.device_id, e.module_id, common::to_string(e.event_type), e.timestamp,
-           e.request_id, e.user_id, e.flavor_id, e.quantity, e.fault);
-    if (success || failure || e.event_type == common::EventType::RefillConfirmed) {
+           e.user_id, e.flavor_id, e.quantity, e.fault);
+
+    const auto reconcile_warning = [&](const std::string& type, bool active, const std::string& message) {
+        const auto warning_id = "system-" + e.module_id + "-" + type;
+        auto warning = findWarning(warning_id);
+        if (!warning && !active) return;
+        if (warning) {
+            const auto newer = one(m_database,
+                "SELECT julianday(?1)>julianday(?2)",
+                [](Statement& s) { return s.integer(0); }, e.timestamp, warning->updated_at);
+            if (!newer || !*newer) return;
+            warning->status = active ? "active" : "resolved";
+            warning->updated_at = e.timestamp;
+            if (active) warning->message = message;
+            saveWarning(*warning);
+        } else {
+            saveWarning({warning_id, e.device_id, e.module_id, type, "active", message,
+                         e.timestamp, e.timestamp});
+        }
+    };
+
+    if ((success || failure || refill) && newer_than_status) {
         change(m_database, "UPDATE modules SET stock_state='uncertain' WHERE module_id=?1", e.module_id);
     } else if (e.event_type == common::EventType::FaultRaised) {
-        change(m_database, "UPDATE modules SET stock_state='uncertain',state='fault',fault=?2 WHERE module_id=?1",
-               e.module_id, e.fault);
+        if (newer_than_status) {
+            change(m_database, "UPDATE modules SET stock_state='uncertain',state='fault',fault=?2 WHERE module_id=?1",
+                   e.module_id, e.fault);
+        }
+        reconcile_warning("FAULT", true, e.fault ? "Device fault: " + *e.fault : "Device reported a fault");
     } else if (e.event_type == common::EventType::FaultCleared) {
-        change(m_database, "UPDATE modules SET stock_state='uncertain',state='unknown',fault=NULL WHERE module_id=?1",
-               e.module_id);
+        if (newer_than_status) {
+            change(m_database, "UPDATE modules SET stock_state='uncertain',state='unknown',fault=NULL WHERE module_id=?1",
+                   e.module_id);
+        }
+        reconcile_warning("FAULT", false, "");
+    }
+    if (failure && e.fault) {
+        reconcile_warning("FAULT", true, "Device fault: " + *e.fault);
     }
     tx.commit();
     return EventResult::Applied;
 }
 std::optional<common::DeviceEvent> ReadingStore::findEvent(const std::string& id) const {
-    return one(m_database, "SELECT event_id,device_id,module_id,event_type,timestamp,request_id,user_id,"
+    return one(m_database, "SELECT event_id,device_id,module_id,event_type,timestamp,user_id,"
                "flavor_id,quantity,fault FROM device_events WHERE event_id=?1", readEvent, id);
 }
 std::vector<common::DeviceEvent> ReadingStore::listEvents(const std::string& device_id) const {
-    return many(m_database, "SELECT event_id,device_id,module_id,event_type,timestamp,request_id,user_id,"
+    return many(m_database, "SELECT event_id,device_id,module_id,event_type,timestamp,user_id,"
                 "flavor_id,quantity,fault FROM device_events WHERE device_id=?1 ORDER BY timestamp,event_id",
                 readEvent, device_id);
+}
+
+ReadingStore::StatusResult ReadingStore::recordModuleStatus(const common::ModuleStatus& status) {
+    if (!std::isfinite(status.weight_grams) || status.weight_grams < 0 ||
+        (status.state != "idle" && status.state != "dispensing" && status.state != "fault") ||
+        ((status.state == "fault") != status.fault.has_value())) {
+        throw std::invalid_argument("Invalid module status");
+    }
+    const auto valid_time = one(m_database, "SELECT julianday(?1) IS NOT NULL",
+                                [](Statement& s) { return s.integer(0); }, status.timestamp);
+    if (!valid_time || !*valid_time) throw std::invalid_argument("Invalid module status timestamp");
+
+    Transaction tx(m_database);
+    const auto module = one(m_database,
+        "SELECT m.module_id,m.capsule_id,m.lowstock_threshold,m.unit_weight,m.sensor_tolerance,"
+        "m.verification_interval_seconds,m.retry_limit,m.weight_grams,m.weight_observed_at,m.stock_state,"
+        "m.state,m.fault,m.last_status FROM modules m JOIN device_modules dm ON dm.module_id=m.module_id "
+        "WHERE dm.device_id=?1 AND m.module_id=?2",
+        readModule, status.device_id, status.module_id);
+    if (!module || module->capsule_id != status.flavor_id) {
+        throw std::invalid_argument("Module status does not match a registered device module");
+    }
+
+    const auto is_newer = one(m_database,
+        "SELECT ?2 IS NULL OR julianday(?1)>julianday(?2)",
+        [](Statement& s) { return s.integer(0); }, status.timestamp, module->weight_observed_at);
+    if (!is_newer || !*is_newer) {
+        tx.commit();
+        return StatusResult::Stale;
+    }
+    const auto follows_events = one(m_database,
+        "SELECT NOT EXISTS (SELECT 1 FROM device_events WHERE module_id=?1 "
+        "AND (julianday(timestamp) IS NULL OR julianday(timestamp)>=julianday(?2)))",
+        [](Statement& s) { return s.integer(0); }, status.module_id, status.timestamp);
+    if (!follows_events || !*follows_events) {
+        tx.commit();
+        return StatusResult::Stale;
+    }
+
+    change(m_database, "UPDATE modules SET weight_grams=?2,weight_observed_at=?3,stock_state='confirmed',"
+           "state=?4,fault=?5,last_status=?3 WHERE module_id=?1",
+           status.module_id, status.weight_grams, status.timestamp, status.state, status.fault);
+    change(m_database,
+           "UPDATE devices SET last_status=CASE WHEN last_status IS NULL OR "
+           "julianday(?2)>julianday(last_status) THEN ?2 ELSE last_status END WHERE device_id=?1",
+           status.device_id, status.timestamp);
+
+    const double estimated = std::floor(std::max(0.0, status.weight_grams - module->sensor_tolerance) /
+                                        module->unit_weight);
+    const auto count = estimated >= static_cast<double>(std::numeric_limits<std::int64_t>::max())
+        ? std::numeric_limits<std::int64_t>::max()
+        : static_cast<std::int64_t>(estimated);
+    const bool low_stock = count <= module->lowstock_threshold;
+    const std::string warning_id = "system-" + status.module_id + "-LOW_STOCK";
+    auto warning = findWarning(warning_id);
+    if (warning || low_stock) {
+        const std::string message = "Low stock: " + std::to_string(count) +
+            " capsules (threshold " + std::to_string(module->lowstock_threshold) + ")";
+        if (warning) {
+            warning->status = low_stock ? "active" : "resolved";
+            warning->updated_at = status.timestamp;
+            if (low_stock) warning->message = message;
+            saveWarning(*warning);
+        } else {
+            saveWarning({warning_id, status.device_id, status.module_id, "LOW_STOCK",
+                         "active", message, status.timestamp, status.timestamp});
+        }
+    }
+    tx.commit();
+    return StatusResult::Applied;
 }
 
 void ReadingStore::saveWarning(const common::Warning& w) {

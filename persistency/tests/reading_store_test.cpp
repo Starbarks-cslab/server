@@ -3,18 +3,14 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
-#include <barrier>
 #include <cstdlib>
 #include <filesystem>
-#include <thread>
 #include <type_traits>
 
 namespace {
 
 using common::DeviceEvent;
-using common::DispenseRequest;
 using common::EventType;
-using RequestResult = ReadingStore::RequestResult;
 using EventResult = ReadingStore::EventResult;
 
 class ReadingStoreTest : public testing::Test {
@@ -47,13 +43,9 @@ protected:
         store.attachModule("d1", "m1");
     }
 
-    DispenseRequest request(const std::string& id = "r1") {
-        return {id, "d1", "m1", "f1", "u1", "2026-12-05T00:00:01Z"};
-    }
-
     DeviceEvent success(const std::string& event_id = "e1") {
         return {event_id, "d1", "m1", EventType::DispenseSucceeded,
-                "2026-12-05T00:00:02Z", "r1", "u1", "f1", 1, std::nullopt};
+                "2026-12-05T00:00:02Z", std::nullopt, "u1", "f1", 1, std::nullopt};
     }
 };
 
@@ -90,7 +82,6 @@ TEST_F(ReadingStoreTest, PersistsAndRetrievesDomainRecords) {
 TEST_F(ReadingStoreTest, BootstrapResetsExistingDataAndSeedsUnknownStock) {
     ReadingStore store(path);
     populate(store);
-    ASSERT_EQ(store.registerRequest(request()), RequestResult::Registered);
     ASSERT_EQ(store.recordEvent(success()), EventResult::Applied);
     store.saveWarning({"w1", "d1", "m1", "FAULT", "active", "Fault",
                        "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"});
@@ -101,7 +92,6 @@ TEST_F(ReadingStoreTest, BootstrapResetsExistingDataAndSeedsUnknownStock) {
     EXPECT_TRUE(store.findUserByCard("DEMO-ADMIN-CARD")->is_admin);
     EXPECT_FALSE(store.findUserByCard("DEMO-USER-CARD")->is_admin);
     EXPECT_FALSE(store.findUser("u1"));
-    EXPECT_FALSE(store.findRequest("r1"));
     EXPECT_FALSE(store.findEvent("e1"));
     EXPECT_TRUE(store.listWarnings("d1").empty());
     EXPECT_TRUE(store.listAdminActions().empty());
@@ -139,38 +129,39 @@ TEST_F(ReadingStoreTest, BootstrapRollsBackWhenSeedingFails) {
     ASSERT_EQ(sqlite3_close(database), SQLITE_OK);
 }
 
-TEST_F(ReadingStoreTest, AppliesAnOutcomeOnceAndRequiresFreshStock) {
+TEST_F(ReadingStoreTest, AppliesAnOutcomeOnceAndKeepsPeriodicWeightAuthoritative) {
     ReadingStore store(path);
     populate(store);
-    ASSERT_EQ(store.registerRequest(request()), RequestResult::Registered);
-    EXPECT_EQ(store.registerRequest(request()), RequestResult::Duplicate);
-    auto conflict_request = request();
-    conflict_request.requested_at = "2026-12-05T00:00:02Z";
-    EXPECT_THROW(store.registerRequest(conflict_request), std::invalid_argument);
-    EXPECT_EQ(store.listRequests("d1").size(), 1U);
     ASSERT_EQ(store.recordEvent(success()), EventResult::Applied);
     EXPECT_EQ(store.recordEvent(success()), EventResult::Duplicate);
     EXPECT_EQ(store.findUser("u1")->capsule_budget, 1);
-    EXPECT_EQ(store.findRequest("r1")->status, "succeeded");
     EXPECT_EQ(store.findModule("m1")->stock_state, "uncertain");
     EXPECT_EQ(store.findModule("m1")->weight_grams, 100.0);
     EXPECT_EQ(store.findEvent("e1"), success());
-    EXPECT_THROW(store.registerRequest(request("r2")), std::invalid_argument);
 
-    auto module = *store.findModule("m1");
-    module.stock_state = "confirmed";
-    EXPECT_THROW(store.updateModule(module), std::invalid_argument);
-    module.weight_grams = 90.0;
-    module.weight_observed_at = "2026-12-05T00:00:03Z";
-    ASSERT_TRUE(store.updateModule(module));
-    EXPECT_EQ(store.registerRequest(request("r2")), RequestResult::Registered);
-
-    auto conflict = success();
-    conflict.timestamp = "2026-12-05T00:00:03Z";
-    EXPECT_THROW(store.recordEvent(conflict), std::invalid_argument);
-    conflict = success("e2");
-    EXPECT_THROW(store.recordEvent(conflict), std::invalid_argument);
-    EXPECT_EQ(store.listEvents("d1").size(), 1U);
+    const common::ModuleStatus status{"d1", "m1", "2026-12-05T00:00:03Z",
+                                      "f1", 20.0, "idle", std::nullopt};
+    EXPECT_EQ(store.recordModuleStatus(status), ReadingStore::StatusResult::Applied);
+    EXPECT_EQ(store.findModule("m1")->weight_grams, 20.0);
+    ASSERT_TRUE(store.findWarning("system-m1-LOW_STOCK"));
+    EXPECT_EQ(store.findWarning("system-m1-LOW_STOCK")->status, "active");
+    EXPECT_EQ(store.recordModuleStatus(status), ReadingStore::StatusResult::Stale);
+    auto safe_status = status;
+    safe_status.timestamp = "2026-12-05T00:00:04Z";
+    safe_status.weight_grams = 35.0;
+    EXPECT_EQ(store.recordModuleStatus(safe_status), ReadingStore::StatusResult::Applied);
+    EXPECT_EQ(store.findWarning("system-m1-LOW_STOCK")->status, "resolved");
+    auto delayed = success("e2");
+    delayed.timestamp = "2026-12-05T00:00:02.500Z";
+    EXPECT_EQ(store.recordEvent(delayed), EventResult::Applied);
+    EXPECT_EQ(store.findModule("m1")->stock_state, "confirmed");
+    EXPECT_EQ(store.findModule("m1")->weight_grams, 35.0);
+    auto current = success("e3");
+    current.timestamp = "2026-12-05T00:00:04Z";
+    EXPECT_EQ(store.recordEvent(current), EventResult::Applied);
+    EXPECT_EQ(store.findUser("u1")->capsule_budget, 0);
+    EXPECT_EQ(store.findModule("m1")->stock_state, "uncertain");
+    EXPECT_EQ(store.listEvents("d1").size(), 3U);
 }
 
 TEST_F(ReadingStoreTest, RejectsStaleWeightAndHidingStockWithAFlavorChange) {
@@ -202,13 +193,13 @@ TEST_F(ReadingStoreTest, RejectsEventsForTheWrongFlavor) {
     populate(store);
     store.createFlavor({"f2", "Other"});
     DeviceEvent refill{"e1", "d1", "m1", EventType::RefillConfirmed,
-                       "2026-12-05T00:01:00Z", std::nullopt, "admin", "f2", 3, std::nullopt};
+                       "2026-12-05T00:01:00Z", std::nullopt, std::nullopt, "f2", 3, std::nullopt};
     EXPECT_THROW(store.recordEvent(refill), std::invalid_argument);
     EXPECT_FALSE(store.findEvent("e1"));
     EXPECT_EQ(store.findModule("m1")->stock_state, "confirmed");
 }
 
-TEST_F(ReadingStoreTest, FaultEventsDisableModuleUntilFreshStatus) {
+TEST_F(ReadingStoreTest, FaultEventsManageWarningsUntilFreshStatus) {
     ReadingStore store(path);
     populate(store);
     DeviceEvent fault{"e1", "d1", "m1", EventType::FaultRaised,
@@ -216,7 +207,6 @@ TEST_F(ReadingStoreTest, FaultEventsDisableModuleUntilFreshStatus) {
     ASSERT_EQ(store.recordEvent(fault), EventResult::Applied);
     EXPECT_EQ(store.findModule("m1")->state, "fault");
     EXPECT_EQ(store.findModule("m1")->fault, "sensor");
-    EXPECT_THROW(store.registerRequest(request()), std::invalid_argument);
     fault.event_id = "e2";
     fault.event_type = EventType::FaultCleared;
     fault.timestamp = "2026-12-05T00:02:00Z";
@@ -230,18 +220,15 @@ TEST_F(ReadingStoreTest, FaultEventsDisableModuleUntilFreshStatus) {
     EXPECT_THROW(store.updateModule(module), std::invalid_argument);
     module.weight_observed_at = "2026-12-05T00:03:00Z";
     ASSERT_TRUE(store.updateModule(module));
-    EXPECT_EQ(store.registerRequest(request()), RequestResult::Registered);
 }
 
 TEST_F(ReadingStoreTest, RollsBackInvalidOutcomesAndDoesNotChargeFailure) {
     ReadingStore store(path);
     populate(store);
-    ASSERT_EQ(store.registerRequest(request()), RequestResult::Registered);
     auto invalid = success();
     invalid.quantity = 2;
     EXPECT_THROW(store.recordEvent(invalid), PersistenceError);
     EXPECT_EQ(store.findUser("u1")->capsule_budget, 2);
-    EXPECT_EQ(store.findRequest("r1")->status, "pending");
     EXPECT_FALSE(store.findEvent("e1"));
 
     auto failure = success();
@@ -250,58 +237,19 @@ TEST_F(ReadingStoreTest, RollsBackInvalidOutcomesAndDoesNotChargeFailure) {
     failure.fault = "jam";
     ASSERT_EQ(store.recordEvent(failure), EventResult::Applied);
     EXPECT_EQ(store.findUser("u1")->capsule_budget, 2);
-    EXPECT_EQ(store.findRequest("r1")->status, "failed");
-    EXPECT_EQ(store.findDevice("d1")->service_state, "disabled");
+    EXPECT_EQ(store.findDevice("d1")->service_state, "enabled");
     EXPECT_EQ(store.findModule("m1")->stock_state, "uncertain");
 }
 
-TEST_F(ReadingStoreTest, ReservationsAndCancellationProtectBudget) {
+TEST_F(ReadingStoreTest, SuccessfulDispenseRecordsEvenWhenBudgetIsAlreadyZero) {
     ReadingStore store(path);
     populate(store);
     auto user = *store.findUser("u1");
-    user.capsule_budget = 1;
-    ASSERT_TRUE(store.updateUser(user));
-    ASSERT_EQ(store.registerRequest(request()), RequestResult::Registered);
     user.capsule_budget = 0;
-    EXPECT_THROW(store.updateUser(user), std::invalid_argument);
-    EXPECT_EQ(store.registerRequest(request("r2")), RequestResult::InsufficientBudget);
-    ASSERT_TRUE(store.cancelRequest("r1"));
-    EXPECT_FALSE(store.cancelRequest("r1"));
-    EXPECT_EQ(store.registerRequest(request("r2")), RequestResult::Registered);
-}
-
-TEST_F(ReadingStoreTest, ConcurrentRequestsCannotReserveTheSameBudgetTwice) {
-    ReadingStore first(path);
-    populate(first);
-    auto user = *first.findUser("u1");
-    user.capsule_budget = 1;
-    ASSERT_TRUE(first.updateUser(user));
-    first.createDevice({"d2", "Other"});
-    first.createModule({"m2", "f1", 2, 10.0, 0.5, 60, 2,
-                        100.0, "2026-12-05T00:00:00Z", "confirmed", "idle"});
-    first.attachModule("d2", "m2");
-    ReadingStore second(path);
-    auto other = request("r2");
-    other.device_id = "d2";
-    other.module_id = "m2";
-    std::barrier start(2);
-    RequestResult a = RequestResult::Duplicate;
-    RequestResult b = RequestResult::Duplicate;
-    std::exception_ptr failure;
-    std::thread worker([&] {
-        try {
-            start.arrive_and_wait();
-            a = first.registerRequest(request());
-        } catch (...) {
-            failure = std::current_exception();
-        }
-    });
-    start.arrive_and_wait();
-    b = second.registerRequest(other);
-    worker.join();
-    if (failure) std::rethrow_exception(failure);
-    EXPECT_TRUE((a == RequestResult::Registered && b == RequestResult::InsufficientBudget) ||
-                (b == RequestResult::Registered && a == RequestResult::InsufficientBudget));
+    ASSERT_TRUE(store.updateUser(user));
+    ASSERT_EQ(store.recordEvent(success()), EventResult::Applied);
+    EXPECT_EQ(store.findUser("u1")->capsule_budget, 0);
+    EXPECT_TRUE(store.findEvent("e1"));
 }
 
 TEST_F(ReadingStoreTest, SavesWarningsRefillsAndAdministrativeActions) {
@@ -324,19 +272,28 @@ TEST_F(ReadingStoreTest, SavesWarningsRefillsAndAdministrativeActions) {
     store.recordAdminAction(action);
     EXPECT_EQ(store.listAdminActions(), std::vector<common::AdminAction>{action});
     const DeviceEvent refill{"e1", "d1", "m1", EventType::RefillConfirmed,
-                             "2026-12-05T00:01:00Z", std::nullopt, "admin", "f1", 3, std::nullopt};
+                             "2026-12-05T00:01:00Z", std::nullopt, std::nullopt, "f1", 3, std::nullopt};
     EXPECT_EQ(store.recordEvent(refill), EventResult::Applied);
     EXPECT_EQ(store.findModule("m1")->stock_state, "uncertain");
+    EXPECT_EQ(store.findModule("m1")->weight_grams, 100.0);
 }
 
-TEST_F(ReadingStoreTest, RejectsInvalidPathsAndUnversionedDatabases) {
+TEST_F(ReadingStoreTest, InitializesSchemaWithoutVersionMetadata) {
     EXPECT_THROW(ReadingStore(""), std::invalid_argument);
     EXPECT_THROW(ReadingStore(std::string("database\0hidden", 15)), std::invalid_argument);
     sqlite3* database = nullptr;
     ASSERT_EQ(sqlite3_open(path.c_str(), &database), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(database, "CREATE TABLE unrelated(id INTEGER)", nullptr, nullptr, nullptr), SQLITE_OK);
     ASSERT_EQ(sqlite3_close(database), SQLITE_OK);
-    EXPECT_THROW(ReadingStore{path}, PersistenceError);
+    ReadingStore store(path);
+    EXPECT_NO_THROW(store.checkHealth());
+    ASSERT_EQ(sqlite3_open(path.c_str(), &database), SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &statement, nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(statement), SQLITE_ROW);
+    EXPECT_EQ(sqlite3_column_int(statement, 0), 0);
+    EXPECT_EQ(sqlite3_finalize(statement), SQLITE_OK);
+    EXPECT_EQ(sqlite3_close(database), SQLITE_OK);
 }
 
 static_assert(!std::is_copy_constructible_v<ReadingStore>);

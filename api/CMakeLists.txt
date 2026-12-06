@@ -1,6 +1,8 @@
 add_library(server_api_routes
     routes/routes.cpp
+    routes/device_routes.cpp
     routes/user_routes.cpp
+    services/device_service.cpp
     services/user_service.cpp
 )
 target_include_directories(server_api_routes PUBLIC routes services)

@@ -60,7 +60,6 @@ TEST(JsonContracts, RoundTripsSharedRecordsAndMatchesUserRestView) {
     expectRoundTrip(common::Module{"m1", "espresso", 5, 10.0, 0.5, 60, 2, 100.0,
                                   "2026-12-05T00:00:00Z", "confirmed", "idle", "none",
                                   "2026-12-05T00:00:00Z"});
-    expectRoundTrip(common::DispenseRequest{"r1", "d1", "m1", "espresso", "u1", "2026-12-05T00:00:00Z"});
     expectRoundTrip(common::Warning{"w1", "d1", std::nullopt, "FAULT", "active", "Fault",
                                    "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"});
     expectRoundTrip(common::AdminAction{"a1", "u1", "refill", "device", "d1", "2026-12-05T00:00:00Z"});
@@ -72,12 +71,15 @@ TEST(JsonContracts, RoundTripsSharedRecordsAndMatchesUserRestView) {
 TEST(JsonContracts, UsesProtocolEventFieldsAndValidatesOutcomes) {
     const Json input = Json::parse(
         R"({"eventId":"e1","dispenserId":"d1","moduleId":"m1","timestamp":"2026-12-05T00:00:00Z",)"
-        R"("kind":"dispenseSucceeded","requestId":"r1","userId":"u1","flavorId":"espresso","quantity":1})");
+        R"("kind":"dispenseSucceeded","cardIdentifier":"card-1","flavorId":"espresso","quantity":1})");
     const auto event = input.get<common::DeviceEvent>();
     EXPECT_EQ(event.event_type, common::EventType::DispenseSucceeded);
     EXPECT_EQ(Json(event), input);
     auto invalid = input;
-    invalid.erase("requestId");
+    invalid.erase("cardIdentifier");
+    EXPECT_THROW(invalid.get<common::DeviceEvent>(), std::exception);
+    invalid = input;
+    invalid["userId"] = "u1";
     EXPECT_THROW(invalid.get<common::DeviceEvent>(), std::exception);
     invalid = input;
     invalid["quantity"] = 2;
@@ -93,6 +95,19 @@ TEST(JsonContracts, UsesProtocolEventFieldsAndValidatesOutcomes) {
     expectRoundTrip(common::DeviceEvent{"refill", "d1", "m1", common::EventType::RefillConfirmed,
                                        "2026-12-05T00:00:00Z", std::nullopt, std::nullopt,
                                        "espresso", 3, std::nullopt});
+    expectRoundTrip(common::ModuleStatus{"d1", "m1", "2026-12-05T00:00:00Z",
+                                         "espresso", 10.5, "idle", std::nullopt});
+    const Json status = Json::parse(
+        R"({"dispenserId":"d1","moduleId":"m1","timestamp":"2026-12-05T00:00:00Z",)"
+        R"("flavorId":"espresso","weightGrams":10.5,"state":"idle"})");
+    const auto parsed_status = status.get<common::ModuleStatus>();
+    EXPECT_EQ(parsed_status.weight_grams, 10.5);
+    const Json serialized_status = parsed_status;
+    EXPECT_EQ(serialized_status, status);
+    EXPECT_FALSE(serialized_status.contains("stock"));
+    invalid = status;
+    invalid["state"] = "fault";
+    EXPECT_THROW(invalid.get<common::ModuleStatus>(), std::exception);
 }
 
 TEST(JsonContracts, RejectsInvalidWeightsAndThresholdsWithoutMutatingOutput) {

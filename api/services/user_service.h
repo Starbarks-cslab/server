@@ -4,15 +4,9 @@
 
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <string>
 
 class ReadingStore;
-
-class BudgetBelowReservations : public std::runtime_error {
-public:
-    BudgetBelowReservations();
-};
 
 struct CreateUserRequest {
     std::string name;

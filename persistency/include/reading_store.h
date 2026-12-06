@@ -20,8 +20,8 @@ private:
 
 class ReadingStore {
 public:
-    enum class RequestResult { Registered, Duplicate, InsufficientBudget, ModuleBusy };
     enum class EventResult { Applied, Duplicate };
+    enum class StatusResult { Applied, Stale };
 
     explicit ReadingStore(const std::string& path);
     ~ReadingStore();
@@ -45,6 +45,7 @@ public:
 
     void createDevice(const common::Device& device);
     bool updateDevice(const common::Device& device);
+    std::optional<common::Device> updateDeviceName(const std::string& id, const std::string& name);
     bool deleteDevice(const std::string& id);
     std::optional<common::Device> findDevice(const std::string& id) const;
     std::vector<common::Device> listDevices() const;
@@ -57,21 +58,19 @@ public:
 
     void createModule(const common::Module& module);
     bool updateModule(const common::Module& module);
+    std::optional<common::Module> updateModuleThresholds(const std::string& device_id,
+        const std::string& module_id, std::int64_t lowstock_threshold, double sensor_tolerance,
+        std::int64_t verification_interval_seconds);
     bool deleteModule(const std::string& id);
     std::optional<common::Module> findModule(const std::string& id) const;
     std::vector<common::Module> listModules(const std::string& device_id) const;
     void attachModule(const std::string& device_id, const std::string& module_id);
     bool detachModule(const std::string& device_id, const std::string& module_id);
 
-    RequestResult registerRequest(const common::DispenseRequest& request);
-    std::optional<common::DispenseRequest> findRequest(const std::string& id) const;
-    std::vector<common::DispenseRequest> listRequests(const std::string& device_id) const;
-    
-    // Only cancel when it is known that the dispense command was not executed.
-    bool cancelRequest(const std::string& id);
     EventResult recordEvent(const common::DeviceEvent& event);
     std::optional<common::DeviceEvent> findEvent(const std::string& id) const;
     std::vector<common::DeviceEvent> listEvents(const std::string& device_id) const;
+    StatusResult recordModuleStatus(const common::ModuleStatus& status);
 
     void saveWarning(const common::Warning& warning);
     std::optional<common::Warning> findWarning(const std::string& id) const;

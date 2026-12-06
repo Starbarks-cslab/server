@@ -59,8 +59,6 @@ template <typename Handler>
 void handle(httplib::Response& response, Handler&& handler) {
     try {
         handler();
-    } catch (const BudgetBelowReservations&) {
-        errorResponse(response, 400, "budget_below_reservations");
     } catch (const nlohmann::json::exception&) {
         errorResponse(response, 400, "invalid_request");
     } catch (const std::invalid_argument&) {

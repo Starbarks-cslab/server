@@ -55,29 +55,19 @@ TEST_F(SchemaTest, ValidatesWeightAndAccountConstraints) {
                    " stock_state = 'confirmed' WHERE module_id = 'm1';"), SQLITE_OK);
 }
 
-TEST_F(SchemaTest, EventsRequireMatchingRequestAndHaveOneOutcome) {
+TEST_F(SchemaTest, DispenseEventsRequireAUserButNoPendingRequest) {
     addDeviceAndModule();
     ASSERT_EQ(exec(
-        "INSERT INTO dispense_requests(request_id, device_id, module_id, flavor_id, user_id, requested_at)"
-        " VALUES ('r1', 'd1', 'm1', 'f1', 'u1', '2026-12-05T00:00:00Z');"
-        "INSERT INTO users VALUES ('u2', 'Other', 'card2', 3, 0, 1);"
+        "INSERT INTO device_events VALUES ('e1', 'd1', 'm1', 'dispenseSucceeded',"
+        " '2026-12-05T00:00:01Z', 'u1', 'f1', 1, NULL);"
     ), SQLITE_OK) << sqlite3_errmsg(database);
-
-    EXPECT_EQ(exec(
-        "INSERT INTO device_events VALUES ('e1', 'd1', 'm1', 'dispenseSucceeded',"
-        " '2026-12-05T00:00:01Z', 'r1', 'u2', 'f1', 1, NULL);"
-    ), SQLITE_CONSTRAINT);
-    ASSERT_EQ(exec(
-        "INSERT INTO device_events VALUES ('e1', 'd1', 'm1', 'dispenseSucceeded',"
-        " '2026-12-05T00:00:01Z', 'r1', 'u1', 'f1', 1, NULL);"
-    ), SQLITE_OK) << sqlite3_errmsg(database);
-    EXPECT_EQ(exec(
-        "INSERT INTO device_events VALUES ('e1', 'd1', 'm1', 'dispenseSucceeded',"
-        " '2026-12-05T00:00:01Z', 'r1', 'u1', 'f1', 1, NULL);"
-    ), SQLITE_CONSTRAINT);
     EXPECT_EQ(exec(
         "INSERT INTO device_events VALUES ('e2', 'd1', 'm1', 'dispenseFailed',"
-        " '2026-12-05T00:00:02Z', 'r1', 'u1', 'f1', 0, 'fault');"
+        " '2026-12-05T00:00:02Z', 'u1', 'f1', 0, 'jam');"
+    ), SQLITE_OK);
+    EXPECT_EQ(exec(
+        "INSERT INTO device_events VALUES ('e3', 'd1', 'm1', 'dispenseFailed',"
+        " '2026-12-05T00:00:02Z', NULL, 'f1', 0, 'jam');"
     ), SQLITE_CONSTRAINT);
 }
 

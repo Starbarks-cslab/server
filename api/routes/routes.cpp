@@ -1,5 +1,6 @@
 #include "routes.h"
 #include "authorizer.h"
+#include "device_routes.h"
 #include "reading_store.h"
 #include "user_routes.h"
 
@@ -17,6 +18,11 @@ constexpr char kOpenApiDocument[] = R"json({
   },
   "servers": [
     { "url": "/" }
+  ],
+  "tags": [
+    { "name": "System", "description": "Health and service readiness." },
+    { "name": "Users", "description": "User records, authentication identity, and capsule budgets." },
+    { "name": "Devices", "description": "Device records, warnings, and module configuration." }
   ],
   "components": {
     "securitySchemes": {
@@ -54,6 +60,47 @@ constexpr char kOpenApiDocument[] = R"json({
           "capsuleBudget": { "type": "integer", "format": "int64", "minimum": 0 },
           "isAdmin": { "type": "boolean" },
           "isActive": { "type": "boolean" }
+        }
+      },
+      "Device": {
+        "type": "object",
+        "required": ["deviceId", "name"],
+        "properties": {
+          "deviceId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      },
+      "DeviceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deviceId", "name"],
+        "properties": {
+          "deviceId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      },
+      "UpdateDeviceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": { "name": { "type": "string", "minLength": 1 } }
+      },
+      "ModuleThresholds": {
+        "type": "object",
+        "required": ["lowStockThreshold", "sensorTolerance", "verificationIntervalSeconds"],
+        "properties": {
+          "lowStockThreshold": { "type": "integer", "format": "int64", "minimum": 0 },
+          "sensorTolerance": { "type": "number", "minimum": 0 },
+          "verificationIntervalSeconds": { "type": "integer", "format": "int64", "minimum": 1 }
+        }
+      },
+      "Warning": {
+        "type": "object",
+        "required": ["type", "status", "message"],
+        "properties": {
+          "type": { "type": "string" },
+          "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED"] },
+          "message": { "type": "string" }
         }
       },
       "CreateUserRequest": {
@@ -103,7 +150,9 @@ constexpr char kOpenApiDocument[] = R"json({
       }
     },
     "parameters": {
-      "UserId": { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" } }
+      "UserId": { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" } },
+      "DeviceId": { "name": "deviceId", "in": "path", "required": true, "schema": { "type": "string" } },
+      "ModuleId": { "name": "moduleId", "in": "path", "required": true, "schema": { "type": "string" } }
     },
     "requestBodies": {
       "CreateUser": {
@@ -120,11 +169,11 @@ constexpr char kOpenApiDocument[] = R"json({
       }
     },
     "responses": {
-      "BadRequest": { "description": "Invalid request or budget below pending reservations.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "BadRequest": { "description": "The request is invalid or violates a resource constraint.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Unauthorized": { "description": "Authentication required or invalid card.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Forbidden": { "description": "Administrative permission required.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "NotFound": { "description": "User not found.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Conflict": { "description": "Card already in use or user has referenced history.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Forbidden": { "description": "The caller lacks the required permission.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "Requested resource not found.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Conflict": { "description": "The resource conflicts with existing data or references.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "InternalError": { "description": "Internal server error.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
     }
   },
@@ -132,6 +181,7 @@ constexpr char kOpenApiDocument[] = R"json({
     "/health": {
       "get": {
         "summary": "Check API health",
+        "tags": ["System"],
         "description": "Reports process uptime and readiness based on a lightweight read from the users table. This does not verify writes or database integrity.",
         "responses": {
           "200": {
@@ -158,6 +208,7 @@ constexpr char kOpenApiDocument[] = R"json({
     "/api/v1/users": {
       "get": {
         "summary": "List users (admin)",
+        "tags": ["Users"],
         "security": [{ "CardIdentifier": [] }],
         "responses": {
           "200": { "description": "Users returned.", "content": { "application/json": { "schema": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "$ref": "#/components/schemas/User" } } } } } } },
@@ -168,6 +219,7 @@ constexpr char kOpenApiDocument[] = R"json({
       },
       "post": {
         "summary": "Create a user (admin)",
+        "tags": ["Users"],
         "description": "Creates an active user with a generated UUID and zero budget. The admin role defaults to false.",
         "security": [{ "CardIdentifier": [] }],
         "requestBody": { "$ref": "#/components/requestBodies/CreateUser" },
@@ -185,6 +237,7 @@ constexpr char kOpenApiDocument[] = R"json({
       "parameters": [{ "$ref": "#/components/parameters/UserId" }],
       "get": {
         "summary": "Retrieve a user (admin)",
+        "tags": ["Users"],
         "security": [{ "CardIdentifier": [] }],
         "responses": {
           "200": { "description": "User returned.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
@@ -196,6 +249,7 @@ constexpr char kOpenApiDocument[] = R"json({
       },
       "put": {
         "summary": "Update user details (admin)",
+        "tags": ["Users"],
         "description": "Updates the supplied fields only. An administrator may demote or deactivate the last active administrator.",
         "security": [{ "CardIdentifier": [] }],
         "requestBody": { "$ref": "#/components/requestBodies/UpdateUser" },
@@ -211,6 +265,7 @@ constexpr char kOpenApiDocument[] = R"json({
       },
       "delete": {
         "summary": "Delete a user (admin)",
+        "tags": ["Users"],
         "description": "Deletion is rejected if the user has referenced history.",
         "security": [{ "CardIdentifier": [] }],
         "responses": {
@@ -226,6 +281,7 @@ constexpr char kOpenApiDocument[] = R"json({
     "/api/v1/users/me/budget": {
       "get": {
         "summary": "Read the authenticated user's budget",
+        "tags": ["Users"],
         "security": [{ "CardIdentifier": [] }],
         "responses": {
           "200": { "description": "Remaining budget.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Budget" } } } },
@@ -239,7 +295,8 @@ constexpr char kOpenApiDocument[] = R"json({
       "parameters": [{ "$ref": "#/components/parameters/UserId" }],
       "put": {
         "summary": "Set a user's budget (admin)",
-        "description": "The budget cannot be less than the number of pending dispense reservations.",
+        "tags": ["Users"],
+        "description": "Update the user's remaining capsule budget.",
         "security": [{ "CardIdentifier": [] }],
         "requestBody": { "$ref": "#/components/requestBodies/SetBudget" },
         "responses": {
@@ -251,7 +308,124 @@ constexpr char kOpenApiDocument[] = R"json({
           "500": { "$ref": "#/components/responses/InternalError" }
         }
       }
-    }
+    },
+    "/api/v1/devices": {
+        "get": {
+          "summary": "List devices (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "responses": {
+            "200": { "description": "Devices returned.", "content": { "application/json": { "schema": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "$ref": "#/components/schemas/Device" } } } } } } },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        },
+        "post": {
+          "summary": "Create a device (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceRequest" } } } },
+          "responses": {
+            "201": { "description": "Device created.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" } } } },
+            "400": { "$ref": "#/components/responses/BadRequest" },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "409": { "$ref": "#/components/responses/Conflict" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        }
+      },
+      "/api/v1/devices/{deviceId}": {
+        "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+        "get": {
+          "summary": "Retrieve a device (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "responses": {
+            "200": { "description": "Device returned.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" } } } },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        },
+        "put": {
+          "summary": "Update a device name (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateDeviceRequest" } } } },
+          "responses": {
+            "200": { "description": "Device updated.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" } } } },
+            "400": { "$ref": "#/components/responses/BadRequest" },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        },
+        "delete": {
+          "summary": "Delete a device (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "responses": {
+            "204": { "description": "Device deleted." },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "409": { "$ref": "#/components/responses/Conflict" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        }
+      },
+      "/api/v1/devices/{deviceId}/warnings": {
+        "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+        "get": {
+          "summary": "List device warnings",
+          "tags": ["Devices"],
+          "description": "Available to authenticated users.",
+          "security": [{ "CardIdentifier": [] }],
+          "responses": {
+            "200": { "description": "Warnings returned.", "content": { "application/json": { "schema": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "$ref": "#/components/schemas/Warning" } } } } } } },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        }
+      },
+      "/api/v1/devices/{deviceId}/modules/{moduleId}/thresholds": {
+        "parameters": [
+          { "$ref": "#/components/parameters/DeviceId" },
+          { "$ref": "#/components/parameters/ModuleId" }
+        ],
+        "get": {
+          "summary": "Read device module thresholds (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "responses": {
+            "200": { "description": "Module thresholds returned.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModuleThresholds" } } } },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        },
+        "put": {
+          "summary": "Update device module thresholds (admin)",
+          "tags": ["Devices"],
+          "security": [{ "CardIdentifier": [] }],
+          "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModuleThresholds" } } } },
+          "responses": {
+            "200": { "description": "Module thresholds updated.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModuleThresholds" } } } },
+            "400": { "$ref": "#/components/responses/BadRequest" },
+            "401": { "$ref": "#/components/responses/Unauthorized" },
+            "403": { "$ref": "#/components/responses/Forbidden" },
+            "404": { "$ref": "#/components/responses/NotFound" },
+            "500": { "$ref": "#/components/responses/InternalError" }
+          }
+        }
+      }
   }
 })json";
 
@@ -286,13 +460,16 @@ void register_api_routes(httplib::Server& server, const auth::Authorizer& author
         }
 
         const bool own_budget = request.method == "GET" && request.path == "/api/v1/users/me/budget";
-        const auto permission = own_budget ? auth::Permission::User : auth::Permission::Admin;
+        const bool device_warnings = request.method == "GET" &&
+            request.path.starts_with("/api/v1/devices/") && request.path.ends_with("/warnings");
+        const auto permission = own_budget || device_warnings ? auth::Permission::User : auth::Permission::Admin;
         return authorizer.authorize(request, response, permission)
             ? httplib::Server::HandlerResponse::Unhandled
             : httplib::Server::HandlerResponse::Handled;
     });
 
     register_user_routes(server, store);
+    register_device_routes(server, store);
 
     server.Get("/health", [&store, started_at](const httplib::Request&, httplib::Response& response) {
         
@@ -313,6 +490,8 @@ void register_api_routes(httplib::Server& server, const auth::Authorizer& author
             {"uptime_seconds", uptime},
             {"checks", {{"database", ready ? "up" : "down"}}}
         }.dump(), "application/json");
+
+        response.set_header("Cache-Control", "no-store");
     });
 
     server.Get("/openapi.json", [](const httplib::Request&, httplib::Response& response) {

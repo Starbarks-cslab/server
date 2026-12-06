@@ -2,9 +2,12 @@
 
 #include "reading_store.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <array>
 #include <random>
+#include <stdexcept>
 
 namespace {
 
@@ -46,20 +49,22 @@ common::api::UserResponse userResponse(const common::User& user) {
 
 } // namespace
 
-BudgetBelowReservations::BudgetBelowReservations()
-    : std::runtime_error("Budget cannot be lower than pending reservations") {}
-
 UserService::UserService(ReadingStore& store) : store_(store) {}
 
 common::api::ItemsResponse<common::api::UserResponse> UserService::list() const {
     common::api::ItemsResponse<common::api::UserResponse> result;
     for (const auto& user : store_.listUsers()) result.items.push_back(userResponse(user));
+    spdlog::debug("Listed {} users", result.items.size());
     return result;
 }
 
 std::optional<common::api::UserResponse> UserService::get(const std::string& id) const {
     const auto user = store_.findUser(id);
-    if (!user) return std::nullopt;
+    if (!user) {
+        spdlog::debug("User {} was not found", id);
+        return std::nullopt;
+    }
+    spdlog::debug("Retrieved user {}", id);
     return userResponse(*user);
 }
 
@@ -74,6 +79,7 @@ common::api::UserResponse UserService::create(const CreateUserRequest& request) 
     }
     const common::User user{id, request.name, request.card_identifier, 0, request.is_admin, true};
     store_.createUser(user);
+    spdlog::info("Created user {}", id);
     return userResponse(user);
 }
 
@@ -85,24 +91,38 @@ std::optional<common::api::UserResponse> UserService::update(const std::string& 
     if (request.card_identifier) validateCard(*request.card_identifier);
     const auto user = store_.updateUserDetails(id, request.name, request.card_identifier,
                                                request.is_admin, request.is_active);
-    if (!user) return std::nullopt;
+    if (!user) {
+        spdlog::debug("Cannot update missing user {}", id);
+        return std::nullopt;
+    }
+    spdlog::info("Updated user {}", id);
     return userResponse(*user);
 }
 
 bool UserService::remove(const std::string& id) const {
-    return store_.deleteUser(id);
+    const bool removed = store_.deleteUser(id);
+    if (removed) spdlog::info("Deleted user {}", id);
+    else spdlog::debug("Cannot delete missing user {}", id);
+    return removed;
 }
 
 std::optional<common::api::BudgetResponse> UserService::budget(const std::string& id) const {
     const auto user = store_.findUser(id);
-    if (!user) return std::nullopt;
+    if (!user) {
+        spdlog::debug("Cannot read budget for missing user {}", id);
+        return std::nullopt;
+    }
+    spdlog::debug("Read budget for user {}", id);
     return common::api::BudgetResponse{user->capsule_budget};
 }
 
 std::optional<common::api::UserBudgetResponse> UserService::setBudget(const std::string& id, std::int64_t budget) const {
     if (budget < 0) throw std::invalid_argument("Invalid budget");
     const auto user = store_.setUserBudget(id, budget);
-    if (user) return common::api::UserBudgetResponse{user->id, user->capsule_budget};
-    if (store_.findUser(id)) throw BudgetBelowReservations();
+    if (user) {
+        spdlog::info("Updated budget for user {} to {}", id, user->capsule_budget);
+        return common::api::UserBudgetResponse{user->id, user->capsule_budget};
+    }
+    spdlog::debug("Cannot update budget for missing user {}", id);
     return std::nullopt;
 }

@@ -51,42 +51,24 @@ CREATE TABLE IF NOT EXISTS device_modules (
     PRIMARY KEY (device_id, module_id)
 );
 
-CREATE TABLE IF NOT EXISTS dispense_requests (
-    request_id TEXT NOT NULL PRIMARY KEY,
-    device_id TEXT NOT NULL,
-    module_id TEXT NOT NULL,
-    flavor_id TEXT NOT NULL REFERENCES flavors(flavor_id),
-    user_id TEXT NOT NULL REFERENCES users(id),
-    requested_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed', 'cancelled')),
-    FOREIGN KEY (device_id, module_id) REFERENCES device_modules(device_id, module_id),
-    UNIQUE (request_id, device_id, module_id, user_id, flavor_id)
-);
-
 CREATE TABLE IF NOT EXISTS device_events (
     event_id TEXT NOT NULL PRIMARY KEY,
     device_id TEXT NOT NULL,
     module_id TEXT NOT NULL,
     event_type TEXT NOT NULL CHECK (event_type IN ('dispenseSucceeded', 'dispenseFailed', 'refillConfirmed', 'faultRaised', 'faultCleared')),
     timestamp TEXT NOT NULL,
-    request_id TEXT REFERENCES dispense_requests(request_id),
     user_id TEXT REFERENCES users(id),
     flavor_id TEXT NOT NULL REFERENCES flavors(flavor_id),
     quantity INTEGER NOT NULL CHECK (quantity >= 0),
     fault TEXT,
     FOREIGN KEY (device_id, module_id) REFERENCES device_modules(device_id, module_id),
-    FOREIGN KEY (request_id, device_id, module_id, user_id, flavor_id) REFERENCES dispense_requests(request_id, device_id, module_id, user_id, flavor_id),
     CHECK (
-        (event_type = 'dispenseSucceeded' AND request_id IS NOT NULL AND user_id IS NOT NULL AND quantity = 1)
-        OR (event_type = 'dispenseFailed' AND request_id IS NOT NULL AND user_id IS NOT NULL AND quantity = 0)
-        OR (event_type = 'refillConfirmed' AND quantity > 0)
-        OR (event_type IN ('faultRaised', 'faultCleared') AND quantity = 0)
+        (event_type = 'dispenseSucceeded' AND user_id IS NOT NULL AND quantity = 1)
+        OR (event_type = 'dispenseFailed' AND user_id IS NOT NULL AND quantity = 0)
+        OR (event_type = 'refillConfirmed' AND user_id IS NULL AND quantity > 0)
+        OR (event_type IN ('faultRaised', 'faultCleared') AND user_id IS NULL AND quantity = 0)
     )
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS device_events_one_outcome_per_request
-    ON device_events(request_id)
-    WHERE event_type IN ('dispenseSucceeded', 'dispenseFailed');
 
 CREATE TABLE IF NOT EXISTS warnings (
     warning_id TEXT NOT NULL PRIMARY KEY,
