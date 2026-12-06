@@ -1,6 +1,3 @@
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(MOSQUITTO REQUIRED IMPORTED_TARGET libmosquitto)
-
 add_library(mqtt_publishers
     src/mqtt_publisher.cpp
     src/status_publisher.cpp
@@ -9,7 +6,7 @@ add_library(mqtt_publishers
 )
 target_include_directories(mqtt_publishers PUBLIC include)
 target_link_libraries(mqtt_publishers PUBLIC server_config common::model
-    PRIVATE PkgConfig::MOSQUITTO persistency spdlog::spdlog)
+    PRIVATE libmosquitto persistency spdlog::spdlog)
 
 if(BUILD_TESTING)
     add_executable(server_stats_tests tests/server_stats_test.cpp tests/device_change_publisher_test.cpp)

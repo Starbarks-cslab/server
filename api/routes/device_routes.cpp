@@ -151,6 +151,41 @@ void register_device_routes(httplib::Server& server, ReadingStore& store,
         });
     });
 
+    server.Get("/api/v1/devices/:deviceId/events",
+               [&store](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto& id = request.path_params.at("deviceId");
+            if (!store.findDevice(id)) return errorResponse(response, 404, "device_not_found");
+            auto items = nlohmann::json::array();
+            for (const auto& event : store.listEvents(id)) {
+                nlohmann::json item = event;
+                if (event.user_id) item["userId"] = *event.user_id;
+                items.push_back(std::move(item));
+            }
+            response.set_header("Cache-Control", "no-store");
+            jsonResponse(response, nlohmann::json{{"items", std::move(items)}});
+        });
+    });
+
+    server.Get("/api/v1/devices/:deviceId/warning-history",
+               [&store](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto& id = request.path_params.at("deviceId");
+            if (!store.findDevice(id)) return errorResponse(response, 404, "device_not_found");
+            auto items = nlohmann::json::array();
+            for (const auto& transition : store.listWarningTransitions(id)) {
+                nlohmann::json item{{"id", transition.id}, {"warningId", transition.warning_id},
+                    {"deviceId", transition.device_id}, {"type", transition.type},
+                    {"status", transition.status}, {"message", transition.message},
+                    {"timestamp", transition.timestamp}};
+                if (transition.module_id) item["moduleId"] = *transition.module_id;
+                items.push_back(std::move(item));
+            }
+            response.set_header("Cache-Control", "no-store");
+            jsonResponse(response, nlohmann::json{{"items", std::move(items)}});
+        });
+    });
+
     server.Get("/api/v1/devices/:deviceId/modules/:moduleId/thresholds",
                [service](const httplib::Request& request, httplib::Response& response) {
         handle(response, [&] {

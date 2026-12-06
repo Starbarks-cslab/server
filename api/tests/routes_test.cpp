@@ -274,6 +274,49 @@ TEST(ApiRoutes, RealtimeRequiresAdminAndIsDocumentedSeparately) {
                   .at("post").at("tags").at(0), "Realtime");
 }
 
+TEST(ApiRoutes, DeviceHistoryRequiresAdminAndReturnsStoredEventsAndWarningTransitions) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
+    const auto posted = client.Post("/api/v1/realtime/devices/demo-dispenser/events", admin,
+        R"({"eventId":"history-event","dispenserId":"demo-dispenser","moduleId":"demo-module-espresso","timestamp":"2026-12-06T11:00:00Z","kind":"dispenseSucceeded","cardIdentifier":"DEMO-USER-CARD","flavorId":"espresso","quantity":1})",
+        "application/json");
+    ASSERT_TRUE(posted);
+    ASSERT_EQ(posted->status, 200);
+    common::Warning warning{"history-warning", "demo-dispenser", "demo-module-espresso", "FAULT",
+                            "active", "Fault", "2026-12-06T11:00:00Z", "2026-12-06T11:00:00Z"};
+    server.store().saveWarning(warning);
+    warning.status = "resolved";
+    warning.updated_at = "2026-12-06T11:01:00Z";
+    server.store().saveWarning(warning);
+    for (const auto& suffix : {"/events", "/warning-history"}) {
+        const auto path = std::string("/api/v1/devices/demo-dispenser") + suffix;
+        const auto forbidden = client.Get(path, user);
+        ASSERT_TRUE(forbidden);
+        EXPECT_EQ(forbidden->status, 403);
+        const auto unknown = client.Get(std::string("/api/v1/devices/missing") + suffix, admin);
+        ASSERT_TRUE(unknown);
+        EXPECT_EQ(unknown->status, 404);
+    }
+    const auto events = client.Get("/api/v1/devices/demo-dispenser/events", admin);
+    ASSERT_TRUE(events);
+    ASSERT_EQ(events->status, 200);
+    const auto event_items = nlohmann::json::parse(events->body).at("items");
+    ASSERT_EQ(event_items.size(), 1U);
+    EXPECT_EQ(event_items[0].at("eventId"), "history-event");
+    EXPECT_EQ(event_items[0].at("userId"), "demo-user");
+    EXPECT_FALSE(event_items[0].contains("cardIdentifier"));
+    const auto history = client.Get("/api/v1/devices/demo-dispenser/warning-history", admin);
+    ASSERT_TRUE(history);
+    ASSERT_EQ(history->status, 200);
+    const auto items = nlohmann::json::parse(history->body).at("items");
+    ASSERT_EQ(items.size(), 2U);
+    EXPECT_EQ(items[0].at("status"), "active");
+    EXPECT_EQ(items[1].at("status"), "resolved");
+    EXPECT_EQ(items[1].at("moduleId"), "demo-module-espresso");
+}
+
 TEST(ApiRoutes, RealtimeRejectsPathMismatchWithoutUpdatingOtherRecords) {
     RunningApiServer server;
     server.store().createDevice({"other-device", "Other"});

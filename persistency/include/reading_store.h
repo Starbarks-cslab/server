@@ -9,6 +9,17 @@
 
 struct sqlite3;
 
+struct WarningTransition {
+    std::int64_t id;
+    std::string warning_id;
+    std::string device_id;
+    std::optional<std::string> module_id;
+    std::string type;
+    std::string status;
+    std::string message;
+    std::string timestamp;
+};
+
 class PersistenceError : public std::runtime_error {
 public:
     PersistenceError(int code, const std::string& message);
@@ -76,6 +87,7 @@ public:
     void saveWarning(const common::Warning& warning);
     std::optional<common::Warning> findWarning(const std::string& id) const;
     std::vector<common::Warning> listWarnings(const std::string& device_id) const;
+    std::vector<WarningTransition> listWarningTransitions(const std::string& device_id) const;
     void recordAdminAction(const common::AdminAction& action);
     std::vector<common::AdminAction> listAdminActions() const;
 

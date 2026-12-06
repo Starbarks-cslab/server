@@ -76,6 +76,27 @@ constexpr char kOpenApiDocument[] = R"json({
           "fault": { "type": "string" }
         }
       },
+      "StoredEvent": {
+        "type": "object",
+        "required": ["eventId", "dispenserId", "moduleId", "timestamp", "kind", "flavorId", "quantity"],
+        "properties": {
+          "eventId": { "type": "string" }, "dispenserId": { "type": "string" },
+          "moduleId": { "type": "string" }, "timestamp": { "type": "string", "format": "date-time" },
+          "kind": { "type": "string" }, "flavorId": { "type": "string" },
+          "quantity": { "type": "integer" }, "fault": { "type": "string" },
+          "userId": { "type": "string", "description": "Resolved user, for dispense outcomes only." }
+        }
+      },
+      "WarningTransition": {
+        "type": "object",
+        "required": ["id", "warningId", "deviceId", "type", "status", "message", "timestamp"],
+        "properties": {
+          "id": { "type": "integer" }, "warningId": { "type": "string" }, "deviceId": { "type": "string" },
+          "moduleId": { "type": "string" }, "type": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "resolved"] },
+          "message": { "type": "string" }, "timestamp": { "type": "string", "format": "date-time" }
+        }
+      },
       "RealtimeSnapshot": {
         "type": "object", "required": ["device", "modules"],
         "properties": {
@@ -305,6 +326,43 @@ constexpr char kOpenApiDocument[] = R"json({
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/devices/{deviceId}/events": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+      "get": {
+        "summary": "List stored device events (admin)", "tags": ["Devices"],
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Stored events without card identifiers.", "content": { "application/json": {
+            "schema": { "type": "object", "required": ["items"], "properties": {
+              "items": { "type": "array", "items": { "$ref": "#/components/schemas/StoredEvent" } }
+            } }
+          } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/devices/{deviceId}/warning-history": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+      "get": {
+        "summary": "List recorded warning transitions (admin)", "tags": ["Devices"],
+        "description": "Transitions are recorded from the installation of this feature; earlier changes cannot be reconstructed.",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Recorded transitions.", "content": { "application/json": {
+            "schema": { "type": "object", "required": ["items"], "properties": {
+              "items": { "type": "array", "items": { "$ref": "#/components/schemas/WarningTransition" } }
+            } }
+          } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
           "500": { "$ref": "#/components/responses/InternalError" }
         }
       }

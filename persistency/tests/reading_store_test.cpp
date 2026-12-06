@@ -94,6 +94,7 @@ TEST_F(ReadingStoreTest, BootstrapResetsExistingDataAndSeedsUnknownStock) {
     EXPECT_FALSE(store.findUser("u1"));
     EXPECT_FALSE(store.findEvent("e1"));
     EXPECT_TRUE(store.listWarnings("d1").empty());
+    EXPECT_TRUE(store.listWarningTransitions("d1").empty());
     EXPECT_TRUE(store.listAdminActions().empty());
     EXPECT_EQ(store.listDevices().size(), 1U);
     EXPECT_EQ(store.listFlavors().size(), 2U);
@@ -109,6 +110,63 @@ TEST_F(ReadingStoreTest, BootstrapResetsExistingDataAndSeedsUnknownStock) {
     EXPECT_FALSE(store.findUser("temporary"));
     EXPECT_EQ(store.listUsers().size(), 2U);
     EXPECT_TRUE(std::filesystem::exists(path));
+}
+
+TEST_F(ReadingStoreTest, RecordsOnlyWarningStateTransitionsAndPersistsThem) {
+    {
+        ReadingStore store(path);
+        populate(store);
+        common::Warning warning{"w1", "d1", "m1", "FAULT", "active", "Fault",
+                                "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"};
+        store.saveWarning(warning);
+        warning.message = "Updated fault";
+        warning.updated_at = "2026-12-05T00:00:01Z";
+        store.saveWarning(warning);
+        warning.status = "resolved";
+        warning.updated_at = "2026-12-05T00:00:02Z";
+        store.saveWarning(warning);
+        warning.status = "active";
+        warning.updated_at = "2026-12-05T00:00:03Z";
+        store.saveWarning(warning);
+        auto invalid = warning;
+        invalid.device_id = "other";
+        EXPECT_THROW(store.saveWarning(invalid), std::invalid_argument);
+    }
+    ReadingStore reopened(path);
+    const auto history = reopened.listWarningTransitions("d1");
+    ASSERT_EQ(history.size(), 3U);
+    EXPECT_EQ(history[0].status, "active");
+    EXPECT_EQ(history[0].message, "Fault");
+    EXPECT_EQ(history[1].status, "resolved");
+    EXPECT_EQ(history[1].message, "Updated fault");
+    EXPECT_EQ(history[2].status, "active");
+    EXPECT_EQ(history[2].timestamp, "2026-12-05T00:00:03Z");
+    EXPECT_TRUE(reopened.listWarningTransitions("other").empty());
+}
+
+TEST_F(ReadingStoreTest, AddsHistoryToExistingDatabasesWithoutInventingPastTransitions) {
+    {
+        ReadingStore store(path);
+        populate(store);
+        store.saveWarning({"w1", "d1", "m1", "FAULT", "active", "Fault",
+                           "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"});
+    }
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db, "DROP TRIGGER warning_transition_insert; DROP TRIGGER warning_transition_update;"
+                              "DROP TABLE warning_transitions;", nullptr, nullptr, nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_close(db), SQLITE_OK);
+
+    ReadingStore upgraded(path);
+    ASSERT_TRUE(upgraded.findWarning("w1"));
+    EXPECT_TRUE(upgraded.listWarningTransitions("d1").empty());
+    auto warning = *upgraded.findWarning("w1");
+    warning.status = "resolved";
+    warning.updated_at = "2026-12-05T00:01:00Z";
+    upgraded.saveWarning(warning);
+    const auto history = upgraded.listWarningTransitions("d1");
+    ASSERT_EQ(history.size(), 1U);
+    EXPECT_EQ(history[0].status, "resolved");
 }
 
 TEST_F(ReadingStoreTest, BootstrapRollsBackWhenSeedingFails) {

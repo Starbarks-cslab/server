@@ -6,9 +6,15 @@ A REST server to perform operations on users and keep capsule dispenser device s
 
 ## Build
 
+Requires CMake 3.24 or newer. Mosquitto is built from its submodule; its CMake configuration requires the cJSON and OpenSSL development packages.
+
 ```sh
-cmake -B build -DBUILD_TESTING=ON -DFETCHCONTENT_SOURCE_DIR_DISPENSER_COMMON="$(pwd)/../common"
-#cmake -G Ninja -B build -DBUILD_TESTING=ON -DFETCHCONTENT_SOURCE_DIR_DISPENSER_COMMON="$(pwd)/../common"
+git submodule update --init --recursive
+sudo apt install libcjson-dev libssl-dev
+```
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON -DFETCHCONTENT_SOURCE_DIR_DISPENSER_COMMON="$(realpath ../common)"
 
 cmake --build build -j2
 ctest --test-dir build --output-on-failure

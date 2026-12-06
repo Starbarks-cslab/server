@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.24)
 
 project(auth_server VERSION 1.0 LANGUAGES C CXX)
 
@@ -33,6 +33,17 @@ if(DOXYGEN_FOUND)
 endif()
 
 add_subdirectory(external/spdlog)
+
+set(WITH_CTRL_SHELL OFF CACHE BOOL "" FORCE)
+set(WITH_LIB_CPP OFF CACHE BOOL "" FORCE)
+set(WITH_APPS OFF CACHE BOOL "" FORCE)
+set(WITH_BROKER OFF CACHE BOOL "" FORCE)
+set(WITH_CLIENTS OFF CACHE BOOL "" FORCE)
+set(WITH_DOCS OFF CACHE BOOL "" FORCE)
+set(WITH_PLUGINS OFF CACHE BOOL "" FORCE)
+set(WITH_TESTS OFF CACHE BOOL "" FORCE)
+set(WITH_WEBSOCKETS OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/mosquitto EXCLUDE_FROM_ALL)
 
 FetchContent_Declare(
     dispenser_common

@@ -185,6 +185,10 @@ common::Warning readWarning(Statement& s) {
     return {s.text(0), s.text(1), s.optionalText(2), s.text(3), s.text(4), s.text(5),
             s.text(6), s.text(7)};
 }
+WarningTransition readWarningTransition(Statement& s) {
+    return {s.integer(0), s.text(1), s.text(2), s.optionalText(3), s.text(4), s.text(5),
+            s.text(6), s.text(7)};
+}
 common::AdminAction readAdminAction(Statement& s) {
     return {s.text(0), s.text(1), s.text(2), s.text(3), s.text(4), s.text(5)};
 }
@@ -246,6 +250,7 @@ void ReadingStore::bootstrap() {
     Transaction tx(m_database);
     execute_sql(m_database,
         "DELETE FROM device_events;"
+        "DELETE FROM warning_transitions;"
         "DELETE FROM warnings;"
         "DELETE FROM admin_actions;"
         "DELETE FROM device_modules;"
@@ -670,6 +675,11 @@ std::optional<common::Warning> ReadingStore::findWarning(const std::string& id) 
 std::vector<common::Warning> ReadingStore::listWarnings(const std::string& id) const {
     return many(m_database, "SELECT warning_id,device_id,module_id,type,status,message,created_at,updated_at "
                 "FROM warnings WHERE device_id=?1 ORDER BY created_at,warning_id", readWarning, id);
+}
+std::vector<WarningTransition> ReadingStore::listWarningTransitions(const std::string& id) const {
+    return many(m_database, "SELECT id,warning_id,device_id,module_id,type,status,message,timestamp "
+                "FROM warning_transitions WHERE device_id=?1 ORDER BY julianday(timestamp),id",
+                readWarningTransition, id);
 }
 void ReadingStore::recordAdminAction(const common::AdminAction& a) {
     change(m_database, "INSERT INTO admin_actions VALUES (?1,?2,?3,?4,?5,?6)",

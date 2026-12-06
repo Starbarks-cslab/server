@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS device_events (
     )
 );
 
+CREATE INDEX IF NOT EXISTS device_events_by_device ON device_events(device_id, timestamp);
+
 CREATE TABLE IF NOT EXISTS warnings (
     warning_id TEXT NOT NULL PRIMARY KEY,
     device_id TEXT NOT NULL REFERENCES devices(device_id),
@@ -83,6 +85,32 @@ CREATE TABLE IF NOT EXISTS warnings (
 );
 
 CREATE INDEX IF NOT EXISTS warnings_by_device ON warnings(device_id, status);
+
+CREATE TABLE IF NOT EXISTS warning_transitions (
+    id INTEGER PRIMARY KEY,
+    warning_id TEXT NOT NULL REFERENCES warnings(warning_id),
+    device_id TEXT NOT NULL REFERENCES devices(device_id),
+    module_id TEXT,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('active', 'resolved')),
+    message TEXT NOT NULL,
+    timestamp TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS warning_transitions_by_device ON warning_transitions(device_id, timestamp);
+
+CREATE TRIGGER IF NOT EXISTS warning_transition_insert AFTER INSERT ON warnings
+BEGIN
+    INSERT INTO warning_transitions(warning_id,device_id,module_id,type,status,message,timestamp)
+    VALUES (NEW.warning_id,NEW.device_id,NEW.module_id,NEW.type,NEW.status,NEW.message,NEW.updated_at);
+END;
+
+CREATE TRIGGER IF NOT EXISTS warning_transition_update AFTER UPDATE OF status ON warnings
+WHEN OLD.status != NEW.status
+BEGIN
+    INSERT INTO warning_transitions(warning_id,device_id,module_id,type,status,message,timestamp)
+    VALUES (NEW.warning_id,NEW.device_id,NEW.module_id,NEW.type,NEW.status,NEW.message,NEW.updated_at);
+END;
 
 CREATE TABLE IF NOT EXISTS admin_actions (
     action_id TEXT NOT NULL PRIMARY KEY,
