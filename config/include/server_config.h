@@ -11,6 +11,10 @@ struct ServerConfig {
         std::string client_id = "cslab-server";
         int keepalive_seconds = 30;
         int heartbeat_seconds = 10;
+        ///< Broker identity; empty connects without credentials.
+        std::string username;
+        ///< Read from the MQTT_PASSWORD environment variable, never from the INI file.
+        std::string password;
     };
     
     ///< Path to the database file.

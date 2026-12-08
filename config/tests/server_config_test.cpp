@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,14 @@ std::string write_ini(const std::string& name, const std::string& database_path,
     if (!bootstrap.empty()) out << "bootstrap = " << bootstrap << "\n";
     out << "[server]\nport = " << port << "\n";
     return path;
+}
+
+void set_environment(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
 }
 
 }  // namespace
@@ -71,4 +80,25 @@ TEST(ServerConfig, LoadsMqttSettingsAndRejectsInvalidValues) {
         out << "[mqtt]\nport = 65536\n";
     }
     EXPECT_THROW(load_server_config(invalid), std::invalid_argument);
+}
+
+TEST(ServerConfig, ReadsMqttPasswordFromEnvironmentWhenUsernameIsSet) {
+    const auto path = write_ini("mqtt_credentials.ini", "users.sqlite3", "18080");
+    {
+        std::ofstream out(path, std::ios::app);
+        out << "[mqtt]\nenabled = true\nusername = server\n";
+    }
+
+    set_environment("MQTT_PASSWORD", "");
+    EXPECT_THROW(load_server_config(path), std::invalid_argument);
+
+    set_environment("MQTT_PASSWORD", "secret");
+    const auto config = load_server_config(path);
+    EXPECT_EQ(config.mqtt.username, "server");
+    EXPECT_EQ(config.mqtt.password, "secret");
+
+    const auto anonymous = load_server_config(write_ini("mqtt_anonymous.ini", "users.sqlite3", "18080"));
+    EXPECT_TRUE(anonymous.mqtt.username.empty());
+    EXPECT_TRUE(anonymous.mqtt.password.empty());
+    set_environment("MQTT_PASSWORD", "");
 }

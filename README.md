@@ -28,6 +28,29 @@ ctest --test-dir build --output-on-failure
 
 Open `http://localhost:18080/docs` for swagger API documentation
 
+## MQTT
+
+With `[mqtt] enabled = true` the server publishes its status, a heartbeat and device changes under `capsule-dispenser/v1/server/`.
+
+For a broker that requires authentication, set `username` under `[mqtt]` and pass the password in the `MQTT_PASSWORD` environment variable. The password is never read from the INI file, and the server refuses to start if a username is set without it.
+
+```sh
+MQTT_PASSWORD=... ./build/bin/auth_server --config auth_server.ini
+```
+
+## Deployment on the Raspberry Pi
+
+`deploy/` holds the settings and the systemd unit for the server in `/srv/dispenser/server`. The unit reads `MQTT_PASSWORD` from `/srv/dispenser/broker/server.env`, which the broker's `setup.sh` writes.
+
+```sh
+sudo cp deploy/dispenser-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now dispenser-server
+journalctl -u dispenser-server -f
+```
+
+The database and logs are kept in `/var/lib/dispenser-server`.
+
 ## Authorization
 
 Clients must include the `X-Card-Identifier` header in their requests to grant access according to the user's permissions

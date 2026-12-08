@@ -1,0 +1,19 @@
+[Unit]
+Description=Capsule Dispenser server (REST API and MQTT publisher)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+# Runs as a throwaway unprivileged user; the database and logs live in
+# /var/lib/dispenser-server.
+DynamicUser=yes
+StateDirectory=dispenser-server
+WorkingDirectory=/var/lib/dispenser-server
+# MQTT_PASSWORD, written by broker/setup.sh and readable by root only.
+EnvironmentFile=/srv/dispenser/broker/server.env
+ExecStart=/srv/dispenser/server/build/bin/auth_server --config /srv/dispenser/server/deploy/auth_server.ini
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

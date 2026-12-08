@@ -1,0 +1,18 @@
+# Access control, one identity per protocol participant.
+# Topic contract: docs/02_model/CapsuleDispenser.protocol
+
+# Server: subscribes to everything the controllers publish.
+user server
+topic read capsule-dispenser/v1/#
+topic read $SYS/#
+# Server: publishes its own status, heartbeat and device changes.
+topic write capsule-dispenser/v1/server/#
+
+# Main controller (ESP32-S3): mainStatus and operationEvent.
+user main-controller
+topic write capsule-dispenser/v1/+/main/status
+topic write capsule-dispenser/v1/+/events
+
+# Module controller (ESP32-C3): moduleStatus.
+user module-controller
+topic write capsule-dispenser/v1/+/modules/+/status

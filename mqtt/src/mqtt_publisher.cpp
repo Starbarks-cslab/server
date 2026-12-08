@@ -46,6 +46,13 @@ MqttPublisher::MqttPublisher(ServerConfig::MqttSettings config)
         throw std::runtime_error("could not configure MQTT last will");
     }
 
+    if (!m_config.username.empty() &&
+        mosquitto_username_pw_set(m_client, m_config.username.c_str(), m_config.password.c_str()) != MOSQ_ERR_SUCCESS) {
+        mosquitto_destroy(m_client);
+        mosquitto_lib_cleanup();
+        throw std::runtime_error("could not configure MQTT credentials");
+    }
+
     m_thread = std::thread(&MqttPublisher::run, this);
 }
 

@@ -3,8 +3,15 @@
 #include "ini_reader.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
+
+namespace {
+
+constexpr char mqtt_password_variable[] = "MQTT_PASSWORD";
+
+}  // namespace
 
 ServerConfig load_server_config(const std::string& path) {
     const IniReader reader(path);
@@ -38,6 +45,15 @@ ServerConfig load_server_config(const std::string& path) {
     if (mqtt.host.empty() || mqtt.client_id.empty() || mqtt.keepalive_seconds < 5 ||
         mqtt.heartbeat_seconds < 1) {
         throw std::invalid_argument("Invalid MQTT host, client ID, keepalive, or heartbeat interval");
+    }
+
+    if (reader.has("mqtt", "username")) mqtt.username = reader.get("mqtt", "username");
+    if (!mqtt.username.empty()) {
+        if (const char* password = std::getenv(mqtt_password_variable)) mqtt.password = password;
+        if (mqtt.enabled && mqtt.password.empty()) {
+            throw std::invalid_argument(std::string("[mqtt] username is set but ") +
+                                        mqtt_password_variable + " is not set in the environment");
+        }
     }
 
     return config;
