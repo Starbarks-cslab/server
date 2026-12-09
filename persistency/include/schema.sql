@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS devices (
     service_state TEXT NOT NULL DEFAULT 'enabled' CHECK (service_state IN ('enabled', 'disabled'))
 );
 
+CREATE TABLE IF NOT EXISTS device_credentials (
+    device_id TEXT NOT NULL PRIMARY KEY REFERENCES devices(device_id) ON DELETE CASCADE,
+    key_salt TEXT NOT NULL,
+    key_hash TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS flavors (
     flavor_id TEXT NOT NULL PRIMARY KEY,
     name TEXT NOT NULL,

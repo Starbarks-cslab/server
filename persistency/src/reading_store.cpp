@@ -1,9 +1,13 @@
 #include "reading_store.h"
 #include "schema.h"
 
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <limits>
@@ -12,6 +16,10 @@
 #include <utility>
 
 namespace {
+
+constexpr int device_key_iterations = 120000;
+constexpr std::size_t device_key_min_length = 32;
+constexpr std::size_t device_key_max_length = 256;
 
 [[noreturn]] void database_error(sqlite3* database, const char* operation) {
     throw PersistenceError(sqlite3_extended_errcode(database),
@@ -22,6 +30,43 @@ void execute_sql(sqlite3* database, const char* sql) {
     if (sqlite3_exec(database, sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
         database_error(database, "Execute SQL");
     }
+}
+
+void validateDeviceKey(const std::string& key) {
+    if (key.size() < device_key_min_length || key.size() > device_key_max_length ||
+        key.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Device key must be 32 to 256 bytes with no NUL bytes");
+    }
+}
+
+template <std::size_t N>
+std::string toHex(const std::array<unsigned char, N>& bytes) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(N * 2);
+    for (const auto byte : bytes) {
+        result.push_back(digits[byte >> 4]);
+        result.push_back(digits[byte & 0x0f]);
+    }
+    return result;
+}
+
+std::array<unsigned char, 16> randomDeviceKeySalt() {
+    std::array<unsigned char, 16> salt{};
+    if (RAND_bytes(salt.data(), static_cast<int>(salt.size())) != 1) {
+        throw std::runtime_error("Unable to generate device key salt");
+    }
+    return salt;
+}
+
+std::string hashDeviceKey(const std::string& key, const std::array<unsigned char, 16>& salt) {
+    std::array<unsigned char, 32> hash{};
+    if (PKCS5_PBKDF2_HMAC(key.data(), static_cast<int>(key.size()), salt.data(),
+                          static_cast<int>(salt.size()), device_key_iterations, EVP_sha256(),
+                          static_cast<int>(hash.size()), hash.data()) != 1) {
+        throw std::runtime_error("Unable to hash device key");
+    }
+    return toHex(hash);
 }
 
 class Statement {
@@ -247,6 +292,11 @@ void ReadingStore::checkHealth() const {
 }
 
 void ReadingStore::bootstrap() {
+
+    const std::string device_key = "demo-device-key-32-chars-0123456789";
+    const auto salt = randomDeviceKeySalt();
+    const auto hash = hashDeviceKey(device_key, salt);
+
     Transaction tx(m_database);
     execute_sql(m_database,
         "DELETE FROM device_events;"
@@ -261,7 +311,10 @@ void ReadingStore::bootstrap() {
 
     createUser({"demo-admin", "Demo Admin", "DEMO-ADMIN-CARD", 10, true});
     createUser({"demo-user", "Demo User", "DEMO-USER-CARD", 10, false});
+
     createDevice({"demo-dispenser", "Demo Dispenser"});
+    change(m_database, "INSERT INTO device_credentials VALUES (?1,?2,?3)",
+           std::string_view("demo-dispenser"), toHex(salt), hash);
     createFlavor({"espresso", "Espresso"});
     createFlavor({"decaf", "Decaf"});
     createModule({"demo-module-espresso", "espresso", 5, 10.0, 0.5, 60, 2});
@@ -323,14 +376,74 @@ void ReadingStore::createDevice(const common::Device& d) {
     change(m_database, "INSERT INTO devices VALUES (?1,?2,?3,?4,?5,?6)",
            d.device_id, d.name, d.connection, d.fault, d.last_status, d.service_state);
 }
+void ReadingStore::createDevice(const common::Device& d, const std::string& key) {
+    validateDeviceKey(key);
+    const auto salt = randomDeviceKeySalt();
+    const auto hash = hashDeviceKey(key, salt);
+    DatabaseLock lock(m_database);
+    Transaction tx(m_database);
+    change(m_database, "INSERT INTO devices VALUES (?1,?2,?3,?4,?5,?6)",
+           d.device_id, d.name, d.connection, d.fault, d.last_status, d.service_state);
+    change(m_database, "INSERT INTO device_credentials VALUES (?1,?2,?3)",
+           d.device_id, toHex(salt), hash);
+    tx.commit();
+}
 bool ReadingStore::updateDevice(const common::Device& d) {
     return change(m_database, "UPDATE devices SET name=?2,connection=?3,fault=?4,last_status=?5,service_state=?6 WHERE device_id=?1",
                   d.device_id, d.name, d.connection, d.fault, d.last_status, d.service_state) != 0;
 }
-std::optional<common::Device> ReadingStore::updateDeviceName(const std::string& id, const std::string& name) {
-    return one(m_database, "UPDATE devices SET name=?2 WHERE device_id=?1 "
-               "RETURNING device_id,name,connection,fault,last_status,service_state",
-               readDevice, id, name);
+std::optional<common::Device> ReadingStore::updateDeviceName(
+    const std::string& id, const std::string& name, const std::optional<std::string>& key) {
+    std::optional<std::pair<std::string, std::string>> credential;
+    if (key) {
+        validateDeviceKey(*key);
+        const auto salt = randomDeviceKeySalt();
+        credential = std::pair{toHex(salt), hashDeviceKey(*key, salt)};
+    }
+    DatabaseLock lock(m_database);
+    Transaction tx(m_database);
+    auto device = one(m_database, "UPDATE devices SET name=?2 WHERE device_id=?1 "
+                      "RETURNING device_id,name,connection,fault,last_status,service_state",
+                      readDevice, id, name);
+    if (device && credential) {
+        change(m_database, "INSERT INTO device_credentials VALUES (?1,?2,?3) "
+                           "ON CONFLICT(device_id) DO UPDATE SET key_salt=excluded.key_salt,"
+                           "key_hash=excluded.key_hash",
+               id, credential->first, credential->second);
+    }
+    tx.commit();
+    return device;
+}
+bool ReadingStore::verifyDeviceKey(const std::string& id, const std::string& key) const {
+    if (key.size() < device_key_min_length || key.size() > device_key_max_length ||
+        key.find('\0') != std::string::npos) {
+        return false;
+    }
+    std::optional<std::pair<std::string, std::string>> credential;
+    {
+        DatabaseLock lock(m_database);
+        credential = one(m_database,
+            "SELECT key_salt,key_hash FROM device_credentials WHERE device_id=?1",
+            [](Statement& s) { return std::pair{s.text(0), s.text(1)}; }, id);
+    }
+    if (!credential) return false;
+    std::array<unsigned char, 16> salt{};
+    if (credential->first.size() != salt.size() * 2) return false;
+    const auto hexValue = [](char value) -> int {
+        if (value >= '0' && value <= '9') return value - '0';
+        if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+        if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < salt.size(); ++i) {
+        const auto high = hexValue(credential->first[i * 2]);
+        const auto low = hexValue(credential->first[i * 2 + 1]);
+        if (high < 0 || low < 0) return false;
+        salt[i] = static_cast<unsigned char>((high << 4) | low);
+    }
+    const auto candidate = hashDeviceKey(key, salt);
+    return credential->second.size() == candidate.size() &&
+        CRYPTO_memcmp(credential->second.data(), candidate.data(), candidate.size()) == 0;
 }
 bool ReadingStore::deleteDevice(const std::string& id) {
     return change(m_database, "DELETE FROM devices WHERE device_id=?1", id) != 0;
@@ -348,6 +461,7 @@ void ReadingStore::createFlavor(const common::Flavor& f) {
     change(m_database, "INSERT INTO flavors VALUES (?1,?2,?3)", f.flavor_id, f.name, f.is_active);
 }
 bool ReadingStore::updateFlavor(const common::Flavor& f) {
+    DatabaseLock lock(m_database);
     Transaction tx(m_database);
     if (!findFlavor(f.flavor_id)) {
         tx.commit();
@@ -383,6 +497,43 @@ void ReadingStore::createModule(const common::Module& m) {
            m.verification_interval_seconds, m.retry_limit, m.weight_grams, m.weight_observed_at,
            m.stock_state, m.state, m.fault, m.last_status);
 }
+bool ReadingStore::createAttachedModule(const std::string& device_id, const common::Module& module) {
+    DatabaseLock lock(m_database);
+    Transaction tx(m_database);
+    if (!findDevice(device_id)) {
+        tx.commit();
+        return false;
+    }
+    const auto flavor = findFlavor(module.capsule_id);
+    if (!flavor || !flavor->is_active) throw std::domain_error("flavor_not_active");
+    createModule(module);
+    attachModule(device_id, module.module_id);
+    tx.commit();
+    return true;
+}
+
+std::optional<common::Module> ReadingStore::assignModuleFlavor(
+    const std::string& device_id, const std::string& module_id, const std::string& flavor_id) {
+    DatabaseLock lock(m_database);
+    Transaction tx(m_database);
+    const auto modules = listModules(device_id);
+    const auto it = std::find_if(modules.begin(), modules.end(), [&](const common::Module& module) {
+        return module.module_id == module_id;
+    });
+    if (it == modules.end()) {
+        tx.commit();
+        return std::nullopt;
+    }
+    const auto flavor = findFlavor(flavor_id);
+    if (!flavor || !flavor->is_active) throw std::domain_error("flavor_not_active");
+    if (it->capsule_id != flavor_id) {
+        change(m_database, "UPDATE modules SET capsule_id=?2,stock_state='uncertain' WHERE module_id=?1",
+               module_id, flavor_id);
+    }
+    auto result = findModule(module_id);
+    tx.commit();
+    return result;
+}
 bool ReadingStore::updateModule(const common::Module& m) {
     validateModule(m_database, m);
     Transaction tx(m_database);
@@ -391,15 +542,7 @@ bool ReadingStore::updateModule(const common::Module& m) {
         tx.commit();
         return false;
     }
-    if (previous->capsule_id != m.capsule_id) {
-        if (previous->stock_state != "confirmed" || !previous->weight_grams ||
-            *previous->weight_grams != 0) {
-            throw std::invalid_argument("Cannot change flavor while stock is nonempty or uncertain");
-        }
-        if (m.stock_state == "confirmed") {
-            throw std::invalid_argument("A changed flavor needs a new stock observation");
-        }
-    }
+    const bool flavor_changed = previous->capsule_id != m.capsule_id;
     if (previous->weight_observed_at) {
         if (!m.weight_observed_at) throw std::invalid_argument("Cannot discard an existing weight observation");
         const auto ordered = one(m_database,
@@ -414,7 +557,7 @@ bool ReadingStore::updateModule(const common::Module& m) {
             throw std::invalid_argument("Weight differs from the existing observation at the same time");
         }
     }
-    if (m.stock_state == "confirmed") {
+    if (!flavor_changed && m.stock_state == "confirmed") {
         if (!m.weight_observed_at) throw std::invalid_argument("Confirmed stock requires an observation");
         const auto fresh = one(m_database,
             "SELECT NOT EXISTS (SELECT 1 FROM device_events WHERE module_id=?1 "
@@ -429,7 +572,7 @@ bool ReadingStore::updateModule(const common::Module& m) {
         "stock_state=?10,state=?11,fault=?12,last_status=?13 WHERE module_id=?1",
         m.module_id, m.capsule_id, m.lowstock_threshold, m.unit_weight, m.sensor_tolerance,
         m.verification_interval_seconds, m.retry_limit, m.weight_grams, m.weight_observed_at,
-        m.stock_state, m.state, m.fault, m.last_status);
+        flavor_changed ? "uncertain" : m.stock_state, m.state, m.fault, m.last_status);
     tx.commit();
     return changed != 0;
 }

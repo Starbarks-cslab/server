@@ -22,6 +22,12 @@
 
 namespace {
 
+constexpr char kTestDeviceKey[] = "demo-device-key-32-chars-0123456789";
+
+httplib::Headers machineKey() {
+    return {{"X-Device-Key", kTestDeviceKey}};
+}
+
 class RunningApiServer {
 public:
     explicit RunningApiServer(const std::string& path = ":memory:",
@@ -90,18 +96,99 @@ TEST(ApiRoutes, NotifiesOnlyForAppliedDeviceChanges) {
         changes.push_back(id);
     });
     httplib::Client client("127.0.0.1", server.port());
-    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto machine = machineKey();
     const std::string path = "/api/v1/realtime/devices/demo-dispenser/status";
     const nlohmann::json status{{"dispenserId", "demo-dispenser"}, {"timestamp", "2026-12-06T10:00:00Z"},
                                 {"connection", "primary"}, {"fault", "none"}};
     for (int i = 0; i < 2; ++i) {
-        const auto response = client.Post(path, admin, status.dump(), "application/json");
+        const auto response = client.Post(path, machine, status.dump(), "application/json");
         ASSERT_TRUE(response);
         ASSERT_EQ(response->status, 200);
     }
     std::lock_guard lock(mutex);
     ASSERT_EQ(changes.size(), 1U);
     EXPECT_EQ(changes.front(), "demo-dispenser");
+}
+
+TEST(ApiRoutes, ManagesFlavorsAndAttachedModulesSafely) {
+    RunningApiServer server;
+    httplib::Client client("127.0.0.1", server.port());
+    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    auto response = client.Get("/api/v1/flavors");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    const nlohmann::json flavor{{"flavorId", "vanilla"}, {"name", "Vanilla"}};
+    response = client.Post("/api/v1/flavors", admin, flavor.dump(), "application/json");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 201);
+    response = client.Put("/api/v1/flavors/vanilla", admin,
+        R"({"name":"Vanilla Bean","isActive":true})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    EXPECT_EQ(server.store().findFlavor("vanilla")->name, "Vanilla Bean");
+    response = client.Get("/api/v1/flavors", admin);
+    ASSERT_TRUE(response);
+    EXPECT_EQ(nlohmann::json::parse(response->body).at("items").size(), 3U);
+
+    nlohmann::json module{{"moduleId", "new-module"}, {"flavorId", "vanilla"},
+        {"unitWeight", 11.5}, {"lowStockThreshold", 3}, {"sensorTolerance", 0.5},
+        {"verificationIntervalSeconds", 60}, {"retryLimit", 2}};
+    response = client.Post("/api/v1/devices/missing/modules", admin, module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404);
+    EXPECT_FALSE(server.store().findModule("new-module"));
+    response = client.Post("/api/v1/devices/demo-dispenser/modules", admin, module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 201);
+    EXPECT_EQ(server.store().listModules("demo-dispenser").size(), 3U);
+    response = client.Post("/api/v1/devices/demo-dispenser/modules", admin, module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 409);
+    auto invalid_module = module;
+    invalid_module["moduleId"] = "invalid-module";
+    invalid_module["unitWeight"] = 0;
+    response = client.Post("/api/v1/devices/demo-dispenser/modules", admin, invalid_module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 400);
+    EXPECT_FALSE(server.store().findModule("invalid-module"));
+    invalid_module["unitWeight"] = 10;
+    invalid_module["retryLimit"] = 1.5;
+    response = client.Post("/api/v1/devices/demo-dispenser/modules", admin, invalid_module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 400);
+
+    const std::string path = "/api/v1/devices/demo-dispenser/modules/new-module/flavor";
+    response = client.Put("/api/v1/flavors/vanilla", admin,
+        R"({"name":"Vanilla","isActive":false})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 409);
+    response = client.Put(path, admin, R"({"flavorId":"espresso"})", "application/json");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 200);
+    EXPECT_EQ(server.store().findModule("new-module")->capsule_id, "espresso");
+    EXPECT_EQ(server.store().findModule("new-module")->stock_state, "uncertain");
+    response = client.Put("/api/v1/devices/missing/modules/new-module/flavor", admin,
+        R"({"flavorId":"espresso"})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404);
+    EXPECT_EQ(server.store().recordModuleStatus({"demo-dispenser", "new-module",
+        "2026-12-06T12:00:00Z", "espresso", 0.0, "idle"}), ReadingStore::StatusResult::Applied);
+    EXPECT_EQ(server.store().findModule("new-module")->stock_state, "confirmed");
+    response = client.Put("/api/v1/flavors/vanilla", admin,
+        R"({"name":"Vanilla","isActive":false})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    response = client.Put(path, admin, R"({"flavorId":"espresso"})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    response = client.Put(path, admin, R"({"flavorId":"vanilla"})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 409);
+    module["moduleId"] = "inactive-module";
+    response = client.Post("/api/v1/devices/demo-dispenser/modules", admin, module.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 409);
+    EXPECT_FALSE(server.store().findModule("inactive-module"));
 }
 
 TEST(ApiRoutes, ExposesHealthOpenApiAndSwaggerUi) {
@@ -145,22 +232,22 @@ TEST(ApiRoutes, ExposesHealthOpenApiAndSwaggerUi) {
 TEST(ApiRoutes, RealtimePublishesStatusAndRejectsStaleOrMismatchedObservations) {
     RunningApiServer server;
     httplib::Client client("127.0.0.1", server.port());
-    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto machine = machineKey();
     const std::string path = "/api/v1/realtime/devices/demo-dispenser";
     nlohmann::json main{{"dispenserId", "demo-dispenser"}, {"timestamp", "2026-12-06T10:00:00Z"},
                         {"connection", "primary"}, {"fault", "servo_jam"}};
-    auto response = client.Post(path + "/status", admin, main.dump(), "application/json");
+    auto response = client.Post(path + "/status", machine, main.dump(), "application/json");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 200);
     EXPECT_EQ(nlohmann::json::parse(response->body).at("result"), "applied");
     EXPECT_EQ(server.store().findDevice("demo-dispenser")->service_state, "disabled");
     main["fault"] = "none";
-    response = client.Post(path + "/status", admin, main.dump(), "application/json");
+    response = client.Post(path + "/status", machine, main.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(nlohmann::json::parse(response->body).at("result"), "stale");
     EXPECT_EQ(server.store().findDevice("demo-dispenser")->fault, "servo_jam");
     main["timestamp"] = "2026-12-06T10:00:01Z";
-    response = client.Post(path + "/status", admin, main.dump(), "application/json");
+    response = client.Post(path + "/status", machine, main.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     EXPECT_EQ(server.store().findDevice("demo-dispenser")->service_state, "enabled");
@@ -169,30 +256,30 @@ TEST(ApiRoutes, RealtimePublishesStatusAndRejectsStaleOrMismatchedObservations) 
         {"timestamp", "2026-12-06T10:00:02Z"}, {"flavorId", "espresso"},
         {"weightGrams", 50.5}, {"state", "idle"}};
     const auto module_path = path + "/modules/demo-module-espresso/status";
-    response = client.Post(module_path, admin, module.dump(), "application/json");
+    response = client.Post(module_path, machine, module.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     const auto warning = server.store().findWarning("system-demo-module-espresso-LOW_STOCK");
     ASSERT_TRUE(warning);
     EXPECT_NE(warning->message.find("5 capsules"), std::string::npos);
     module["weightGrams"] = 60.5;
-    response = client.Post(module_path, admin, module.dump(), "application/json");
+    response = client.Post(module_path, machine, module.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(nlohmann::json::parse(response->body).at("result"), "stale");
     module["timestamp"] = "2026-12-06T10:00:03Z";
-    response = client.Post(module_path, admin, module.dump(), "application/json");
+    response = client.Post(module_path, machine, module.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(server.store().findWarning("system-demo-module-espresso-LOW_STOCK")->status, "resolved");
     module["moduleId"] = "other-module";
-    response = client.Post(module_path, admin, module.dump(), "application/json");
+    response = client.Post(module_path, machine, module.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 400);
     main["timestamp"] = "invalid-time";
-    response = client.Post(path + "/status", admin, main.dump(), "application/json");
+    response = client.Post(path + "/status", machine, main.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 400);
 
-    response = client.Get(path + "/status", admin);
+    response = client.Get(path + "/status", machine);
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     const auto snapshot = nlohmann::json::parse(response->body);
@@ -203,14 +290,14 @@ TEST(ApiRoutes, RealtimePublishesStatusAndRejectsStaleOrMismatchedObservations) 
 TEST(ApiRoutes, RealtimeEventsAccountOnceAndRefillsRequireANewerWeight) {
     RunningApiServer server;
     httplib::Client client("127.0.0.1", server.port());
-    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto machine = machineKey();
     const std::string path = "/api/v1/realtime/devices/demo-dispenser";
     nlohmann::json event{{"eventId", "rest-success"}, {"dispenserId", "demo-dispenser"},
         {"moduleId", "demo-module-espresso"}, {"timestamp", "2026-12-06T11:00:00Z"},
         {"kind", "dispenseSucceeded"}, {"cardIdentifier", "DEMO-USER-CARD"},
         {"flavorId", "espresso"}, {"quantity", 1}};
     for (const auto& result : {"applied", "duplicate"}) {
-        const auto response = client.Post(path + "/events", admin, event.dump(), "application/json");
+        const auto response = client.Post(path + "/events", machine, event.dump(), "application/json");
         ASSERT_TRUE(response);
         ASSERT_EQ(response->status, 200);
         EXPECT_EQ(nlohmann::json::parse(response->body).at("result"), result);
@@ -218,13 +305,13 @@ TEST(ApiRoutes, RealtimeEventsAccountOnceAndRefillsRequireANewerWeight) {
     EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 9);
     event["quantity"] = 0;
     event["kind"] = "dispenseFailed";
-    auto response = client.Post(path + "/events", admin, event.dump(), "application/json");
+    auto response = client.Post(path + "/events", machine, event.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 400);
     event["eventId"] = "rest-failure";
     event["timestamp"] = "2026-12-06T11:00:01Z";
     event["fault"] = "servo_jam";
-    response = client.Post(path + "/events", admin, event.dump(), "application/json");
+    response = client.Post(path + "/events", machine, event.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     EXPECT_EQ(server.store().findUser("demo-user")->capsule_budget, 9);
@@ -235,7 +322,7 @@ TEST(ApiRoutes, RealtimeEventsAccountOnceAndRefillsRequireANewerWeight) {
     event["kind"] = "refillConfirmed";
     event["quantity"] = 10;
     event["timestamp"] = "2026-12-06T11:00:02Z";
-    response = client.Post(path + "/events", admin, event.dump(), "application/json");
+    response = client.Post(path + "/events", machine, event.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     EXPECT_FALSE(server.store().findModule("demo-module-espresso")->weight_grams);
@@ -243,35 +330,76 @@ TEST(ApiRoutes, RealtimeEventsAccountOnceAndRefillsRequireANewerWeight) {
     nlohmann::json status{{"dispenserId", "demo-dispenser"}, {"moduleId", "demo-module-espresso"},
         {"timestamp", "2026-12-06T11:00:03Z"}, {"flavorId", "espresso"},
         {"weightGrams", 100.5}, {"state", "idle"}};
-    response = client.Post(path + "/modules/demo-module-espresso/status", admin, status.dump(), "application/json");
+    response = client.Post(path + "/modules/demo-module-espresso/status", machine, status.dump(), "application/json");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     EXPECT_EQ(server.store().findModule("demo-module-espresso")->stock_state, "confirmed");
     EXPECT_EQ(server.store().findModule("demo-module-espresso")->weight_grams, 100.5);
 }
 
-TEST(ApiRoutes, RealtimeRequiresAdminAndIsDocumentedSeparately) {
+TEST(ApiRoutes, MachineRoutesRequireDeviceKeysAndFlavorListingIsPublic) {
     RunningApiServer server;
     httplib::Client client("127.0.0.1", server.port());
     const std::string path = "/api/v1/realtime/devices/demo-dispenser";
     const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
     const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
+    const auto machine = machineKey();
     const auto missing = client.Post(path + "/events", "{}", "application/json");
     ASSERT_TRUE(missing);
     EXPECT_EQ(missing->status, 401);
-    for (const auto& suffix : {"/status", "/events", "/modules/demo-module-espresso/status"}) {
-        const auto forbidden = client.Post(path + suffix, user, "{}", "application/json");
-        ASSERT_TRUE(forbidden);
-        EXPECT_EQ(forbidden->status, 403);
-    }
-    const auto unknown = client.Get("/api/v1/realtime/devices/unknown/status", admin);
+    const auto wrong_key = client.Get(path + "/status",
+        httplib::Headers{{"X-Device-Key", "incorrect-device-key-0123456789-abcdefgh"}});
+    ASSERT_TRUE(wrong_key);
+    EXPECT_EQ(wrong_key->status, 401);
+    const auto main = client.Post(path + "/status", machine,
+        R"({"dispenserId":"demo-dispenser","timestamp":"2026-12-06T12:00:00Z","connection":"primary","fault":"none"})",
+        "application/json");
+    ASSERT_TRUE(main);
+    EXPECT_EQ(main->status, 200);
+    const auto admin_write = client.Post(path + "/status", admin,
+        R"({"dispenserId":"demo-dispenser","timestamp":"2026-12-06T12:00:01Z","connection":"primary","fault":"none"})",
+        "application/json");
+    ASSERT_TRUE(admin_write);
+    EXPECT_EQ(admin_write->status, 401);
+    const auto snapshot = client.Get(path + "/status", machine);
+    ASSERT_TRUE(snapshot);
+    EXPECT_EQ(snapshot->status, 200);
+    const auto admin_snapshot = client.Get(path + "/status", admin);
+    ASSERT_TRUE(admin_snapshot);
+    EXPECT_EQ(admin_snapshot->status, 200);
+    const auto user_snapshot = client.Get(path + "/status", user);
+    ASSERT_TRUE(user_snapshot);
+    EXPECT_EQ(user_snapshot->status, 403);
+    const auto public_flavors = client.Get("/api/v1/flavors");
+    ASSERT_TRUE(public_flavors);
+    EXPECT_EQ(public_flavors->status, 200);
+    const auto forbidden_admin_operation = client.Post("/api/v1/flavors", user,
+        R"({"flavorId":"public-write","name":"Public Write"})", "application/json");
+    ASSERT_TRUE(forbidden_admin_operation);
+    EXPECT_EQ(forbidden_admin_operation->status, 403);
+    const auto unauthenticated_admin_operation = client.Post("/api/v1/flavors",
+        R"({"flavorId":"anonymous-write","name":"Anonymous Write"})", "application/json");
+    ASSERT_TRUE(unauthenticated_admin_operation);
+    EXPECT_EQ(unauthenticated_admin_operation->status, 401);
+    const auto unknown = client.Get("/api/v1/realtime/devices/unknown/status", machine);
     ASSERT_TRUE(unknown);
-    EXPECT_EQ(unknown->status, 404);
+    EXPECT_EQ(unknown->status, 401);
+    const auto protected_list = client.Get("/api/v1/devices");
+    ASSERT_TRUE(protected_list);
+    EXPECT_EQ(protected_list->status, 401);
     const auto openapi = client.Get("/openapi.json");
     ASSERT_TRUE(openapi);
     const auto spec = nlohmann::json::parse(openapi->body);
     EXPECT_EQ(spec.at("paths").at("/api/v1/realtime/devices/{deviceId}/events")
-                  .at("post").at("tags").at(0), "Realtime");
+                  .at("post").at("tags").at(1), "Machines");
+    EXPECT_EQ(spec.at("paths").at("/api/v1/realtime/devices/{deviceId}/status")
+                  .at("get").at("security"),
+              nlohmann::json::array({{{"DeviceKey", nlohmann::json::array()}},
+                                     {{"CardIdentifier", nlohmann::json::array()}}}));
+    EXPECT_FALSE(spec.at("paths").at("/api/v1/flavors").at("get").contains("security"));
+    EXPECT_EQ(spec.at("components").at("securitySchemes").at("DeviceKey").at("name"), "X-Device-Key");
+    EXPECT_EQ(spec.at("components").at("schemas").at("DeviceRequest").at("required"),
+              nlohmann::json::array({"deviceId", "name", "deviceKey"}));
 }
 
 TEST(ApiRoutes, DeviceHistoryRequiresAdminAndReturnsStoredEventsAndWarningTransitions) {
@@ -279,7 +407,7 @@ TEST(ApiRoutes, DeviceHistoryRequiresAdminAndReturnsStoredEventsAndWarningTransi
     httplib::Client client("127.0.0.1", server.port());
     const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
     const httplib::Headers user{{"X-Card-Identifier", "DEMO-USER-CARD"}};
-    const auto posted = client.Post("/api/v1/realtime/devices/demo-dispenser/events", admin,
+    const auto posted = client.Post("/api/v1/realtime/devices/demo-dispenser/events", machineKey(),
         R"({"eventId":"history-event","dispenserId":"demo-dispenser","moduleId":"demo-module-espresso","timestamp":"2026-12-06T11:00:00Z","kind":"dispenseSucceeded","cardIdentifier":"DEMO-USER-CARD","flavorId":"espresso","quantity":1})",
         "application/json");
     ASSERT_TRUE(posted);
@@ -319,22 +447,22 @@ TEST(ApiRoutes, DeviceHistoryRequiresAdminAndReturnsStoredEventsAndWarningTransi
 
 TEST(ApiRoutes, RealtimeRejectsPathMismatchWithoutUpdatingOtherRecords) {
     RunningApiServer server;
-    server.store().createDevice({"other-device", "Other"});
+    server.store().createDevice({"other-device", "Other"}, kTestDeviceKey);
     httplib::Client client("127.0.0.1", server.port());
-    const httplib::Headers admin{{"X-Card-Identifier", "DEMO-ADMIN-CARD"}};
-    const auto main = client.Post("/api/v1/realtime/devices/other-device/status", admin,
+    const auto machine = machineKey();
+    const auto main = client.Post("/api/v1/realtime/devices/other-device/status", machine,
         R"({"dispenserId":"demo-dispenser","timestamp":"2026-12-06T12:00:00Z","connection":"primary","fault":"none"})",
         "application/json");
     ASSERT_TRUE(main);
     EXPECT_EQ(main->status, 400);
     EXPECT_EQ(server.store().findDevice("demo-dispenser")->connection, "unknown");
-    const auto module = client.Post("/api/v1/realtime/devices/demo-dispenser/modules/demo-module-decaf/status", admin,
+    const auto module = client.Post("/api/v1/realtime/devices/demo-dispenser/modules/demo-module-decaf/status", machine,
         R"({"dispenserId":"demo-dispenser","moduleId":"demo-module-espresso","timestamp":"2026-12-06T12:00:00Z","flavorId":"espresso","weightGrams":100.5,"state":"idle"})",
         "application/json");
     ASSERT_TRUE(module);
     EXPECT_EQ(module->status, 400);
     EXPECT_FALSE(server.store().findModule("demo-module-espresso")->weight_grams);
-    const auto event = client.Post("/api/v1/realtime/devices/other-device/events", admin,
+    const auto event = client.Post("/api/v1/realtime/devices/other-device/events", machine,
         R"({"eventId":"mismatched","dispenserId":"demo-dispenser","moduleId":"demo-module-espresso","timestamp":"2026-12-06T12:00:00Z","kind":"dispenseSucceeded","cardIdentifier":"DEMO-USER-CARD","flavorId":"espresso","quantity":1})",
         "application/json");
     ASSERT_TRUE(event);
@@ -525,14 +653,22 @@ TEST(ApiRoutes, ManagesDevicesWarningsAndModuleThresholds) {
     ASSERT_TRUE(denied);
     EXPECT_EQ(denied->status, 403);
 
+    const auto invalid_key = client.Post("/api/v1/devices", admin,
+        R"({"deviceId":"invalid-device","name":"Invalid Device","deviceKey":"short"})",
+        "application/json");
+    ASSERT_TRUE(invalid_key);
+    EXPECT_EQ(invalid_key->status, 400);
+    EXPECT_FALSE(server.store().findDevice("invalid-device"));
     const auto created = client.Post("/api/v1/devices", admin,
-        R"({"deviceId":"extra-dispenser","name":"Extra Dispenser"})", "application/json");
+        R"({"deviceId":"extra-dispenser","name":"Extra Dispenser","deviceKey":"test-extra-device-key-32-chars-0123456789"})",
+        "application/json");
     ASSERT_TRUE(created);
     EXPECT_EQ(created->status, 201);
     EXPECT_EQ(nlohmann::json::parse(created->body),
               (nlohmann::json{{"deviceId", "extra-dispenser"}, {"name", "Extra Dispenser"}}));
     const auto duplicate = client.Post("/api/v1/devices", admin,
-        R"({"deviceId":"extra-dispenser","name":"Duplicate"})", "application/json");
+        R"({"deviceId":"extra-dispenser","name":"Duplicate","deviceKey":"test-extra-device-key-32-chars-0123456789"})",
+        "application/json");
     ASSERT_TRUE(duplicate);
     EXPECT_EQ(duplicate->status, 409);
 
@@ -541,10 +677,20 @@ TEST(ApiRoutes, ManagesDevicesWarningsAndModuleThresholds) {
     EXPECT_EQ(found->status, 200);
     EXPECT_EQ(nlohmann::json::parse(found->body).at("name"), "Demo Dispenser");
     const auto updated = client.Put("/api/v1/devices/demo-dispenser", admin,
-        R"({"name":"Renamed Dispenser"})", "application/json");
+        R"({"name":"Renamed Dispenser","deviceKey":"rotated-test-device-key-32-chars-0123456789"})",
+        "application/json");
     ASSERT_TRUE(updated);
     EXPECT_EQ(updated->status, 200);
     EXPECT_EQ(nlohmann::json::parse(updated->body).at("name"), "Renamed Dispenser");
+    EXPECT_FALSE(nlohmann::json::parse(updated->body).contains("deviceKey"));
+    EXPECT_FALSE(server.store().verifyDeviceKey("demo-dispenser", kTestDeviceKey));
+    const std::string rotated_key = "rotated-test-device-key-32-chars-0123456789";
+    EXPECT_TRUE(server.store().verifyDeviceKey("demo-dispenser", rotated_key));
+    const auto renamed = client.Put("/api/v1/devices/demo-dispenser", admin,
+        R"({"name":"Renamed Again"})", "application/json");
+    ASSERT_TRUE(renamed);
+    EXPECT_EQ(renamed->status, 200);
+    EXPECT_TRUE(server.store().verifyDeviceKey("demo-dispenser", rotated_key));
     const auto stored = server.store().findDevice("demo-dispenser");
     ASSERT_TRUE(stored);
     EXPECT_EQ(stored->connection, "fallback");
@@ -678,7 +824,8 @@ TEST(ApiRoutes, DocumentsApiEndpointsAndCardSecurity) {
                   {{"name", "System"}, {"description", "Health and service readiness."}},
                   {{"name", "Users"}, {"description", "User records, authentication identity, and capsule budgets."}},
                   {{"name", "Devices"}, {"description", "Device records, warnings, and module configuration."}},
-                  {{"name", "Realtime"}, {"description", "REST transport for device observations and immutable operation outcomes"}}
+                  {{"name", "Realtime"}, {"description", "REST transport for device observations and immutable operation outcomes"}},
+                  {{"name", "Machines"}, {"description", "Machine endpoints authenticated with a per-device key"}}
               }));
     const auto& paths = spec.at("paths");
     EXPECT_EQ(paths.at("/health").at("get").at("tags"), nlohmann::json::array({"System"}));

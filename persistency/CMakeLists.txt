@@ -6,7 +6,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 add_library(persistency STATIC src/reading_store.cpp)
 target_include_directories(persistency PUBLIC include)
 target_include_directories(persistency PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(persistency PUBLIC common::model PRIVATE sqlite_static)
+target_link_libraries(persistency PUBLIC common::model PRIVATE sqlite_static OpenSSL::Crypto)
 
 if(BUILD_TESTING)
     add_executable(reading_store_tests tests/reading_store_test.cpp)

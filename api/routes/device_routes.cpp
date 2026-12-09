@@ -29,6 +29,8 @@ void handle(httplib::Response& response, Handler&& handler) {
         handler();
     } catch (const nlohmann::json::exception&) {
         errorResponse(response, 400, "invalid_request");
+    } catch (const std::domain_error& error) {
+        errorResponse(response, 409, error.what());
     } catch (const std::invalid_argument&) {
         errorResponse(response, 400, "invalid_request");
     } catch (const PersistenceError& error) {
@@ -60,6 +62,71 @@ void register_device_routes(httplib::Server& server, ReadingStore& store,
     const auto notify = [device_changed](const std::string& id) {
         if (device_changed) device_changed(id);
     };
+
+    server.Get("/api/v1/flavors", [&store](const httplib::Request&, httplib::Response& response) {
+        handle(response, [&] {
+            jsonResponse(response, nlohmann::json{{"items", store.listFlavors()}});
+        });
+    });
+
+    server.Post("/api/v1/flavors", [&store](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body);
+            const auto id = body.at("flavorId").get<std::string>();
+            const auto name = body.at("name").get<std::string>();
+            if (id.empty() || name.empty() || id.find('\0') != std::string::npos ||
+                name.find('\0') != std::string::npos) throw std::invalid_argument("Invalid flavor");
+            common::Flavor flavor{id, name, true};
+            store.createFlavor(flavor);
+            jsonResponse(response, flavor, 201);
+        });
+    });
+
+    server.Put("/api/v1/flavors/:flavorId", [&store](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body);
+            const auto name = body.at("name").get<std::string>();
+            if (name.empty() || name.find('\0') != std::string::npos) throw std::invalid_argument("Invalid flavor");
+            common::Flavor flavor{request.path_params.at("flavorId"), name, body.at("isActive").get<bool>()};
+            try {
+                if (!store.updateFlavor(flavor)) return errorResponse(response, 404, "flavor_not_found");
+            } catch (const std::invalid_argument&) {
+                return errorResponse(response, 409, "flavor_has_stock_or_uncertain_inventory");
+            }
+            jsonResponse(response, flavor);
+        });
+    });
+
+    server.Post("/api/v1/devices/:deviceId/modules",
+                [&store, notify](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto body = nlohmann::json::parse(request.body);
+            const nlohmann::json fields{{"moduleId", body.at("moduleId")}, {"flavorId", body.at("flavorId")},
+                {"lowStockThreshold", body.at("lowStockThreshold")}, {"unitWeight", body.at("unitWeight")},
+                {"sensorTolerance", body.at("sensorTolerance")},
+                {"verificationIntervalSeconds", body.at("verificationIntervalSeconds")},
+                {"retryLimit", body.at("retryLimit")}};
+            const auto module = fields.get<common::Module>();
+            if (module.module_id.find('\0') != std::string::npos || module.capsule_id.find('\0') != std::string::npos)
+                throw std::invalid_argument("Invalid module ID or flavor ID");
+            const auto& device = request.path_params.at("deviceId");
+            if (!store.createAttachedModule(device, module)) return errorResponse(response, 404, "device_not_found");
+            notify(device);
+            jsonResponse(response, module, 201);
+        });
+    });
+
+    server.Put("/api/v1/devices/:deviceId/modules/:moduleId/flavor",
+               [&store, notify](const httplib::Request& request, httplib::Response& response) {
+        handle(response, [&] {
+            const auto flavor = nlohmann::json::parse(request.body).at("flavorId").get<std::string>();
+            if (flavor.empty() || flavor.find('\0') != std::string::npos) throw std::invalid_argument("Invalid flavor");
+            const auto& device = request.path_params.at("deviceId");
+            const auto result = store.assignModuleFlavor(device, request.path_params.at("moduleId"), flavor);
+            if (result) notify(device);
+            optionalResponse(response, result, "module_not_found");
+        });
+    });
 
     server.Get("/api/v1/realtime/devices/:deviceId/status",
                [service](const httplib::Request& request, httplib::Response& response) {

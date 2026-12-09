@@ -23,8 +23,13 @@ TEST(JsonContracts, MatchesRestRequestAndResponseShapes) {
     EXPECT_EQ(Json(SetBudgetRequest{20}), Json::parse(R"({"capsuleBudget":20})"));
     EXPECT_EQ(Json(BudgetResponse{12}), Json::parse(R"({"remainingCapsules":12})"));
     EXPECT_EQ(Json(UserBudgetResponse{"u1", 12}), Json::parse(R"({"userId":"u1","remainingCapsules":12})"));
-    EXPECT_EQ(Json(DeviceRequest{"d1", "Coffee"}), Json::parse(R"({"deviceId":"d1","name":"Coffee"})"));
+    EXPECT_EQ(Json(DeviceRequest{"d1", "Coffee", "test-device-key-32-chars-0123456789"}),
+              Json::parse(R"({"deviceId":"d1","name":"Coffee","deviceKey":"test-device-key-32-chars-0123456789"})"));
+    EXPECT_EQ(Json(DeviceResponse{"d1", "Coffee"}),
+              Json::parse(R"({"deviceId":"d1","name":"Coffee"})"));
     EXPECT_EQ(Json(UpdateDeviceRequest{"Coffee"}), Json::parse(R"({"name":"Coffee"})"));
+    EXPECT_EQ(Json(UpdateDeviceRequest{"Coffee", "test-device-key-32-chars-0123456789"}),
+              Json::parse(R"({"name":"Coffee","deviceKey":"test-device-key-32-chars-0123456789"})"));
     EXPECT_EQ(Json(ModuleThresholds{5, 1, 60}),
               Json::parse(R"({"lowStockThreshold":5,"sensorTolerance":1,"verificationIntervalSeconds":60})"));
     EXPECT_EQ(Json(WarningResponse{"LOW_STOCK", "ACTIVE", "Low"}),

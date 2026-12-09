@@ -48,6 +48,7 @@ class FakeDeviceApp:
         self.fields: dict[str, tk.StringVar] = {}
         for index, (key, label, default) in enumerate([
             ("url", "API URL", base_url), ("device", "Device ID", "demo-dispenser"),
+            ("device_key", "Machine key", ""),
             ("admin", "Transport admin card", "DEMO-ADMIN-CARD"),
             ("interval", "Publish interval (s)", str(STATUS_PUBLISHING_TIME)),
             ("card", "User card / NFC keyboard input", "DEMO-USER-CARD"),
@@ -56,13 +57,14 @@ class FakeDeviceApp:
             self.fields[key] = tk.StringVar(value=default)
             row, col = divmod(index, 2)
             ttk.Label(settings, text=label).grid(row=row, column=col * 2, sticky="w", padx=4, pady=3)
-            entry = ttk.Entry(settings, textvariable=self.fields[key], width=32)
+            entry = ttk.Entry(settings, textvariable=self.fields[key], width=32,
+                              show="*" if key == "device_key" else "")
             entry.grid(row=row, column=col * 2 + 1, sticky="ew", padx=4)
             if key == "card":
                 entry.bind("<Return>", lambda _: self.run_flow("budget"))
         self.buttons: list[ttk.Button] = []
-        self.button(settings, "Connect / reload configuration", self.connect).grid(row=3, column=0, columnspan=2, pady=8)
-        self.button(settings, "Publish now / retry pending", lambda: self.run_flow("publish")).grid(row=3, column=2, columnspan=2)
+        self.button(settings, "Connect / reload configuration", self.connect).grid(row=4, column=0, columnspan=2, pady=8)
+        self.button(settings, "Publish now / retry pending", lambda: self.run_flow("publish")).grid(row=4, column=2, columnspan=2)
         self.status = tk.StringVar(value="Not connected")
         ttk.Label(root, textvariable=self.status, wraplength=930).pack(fill="x", padx=14)
 
@@ -121,7 +123,8 @@ class FakeDeviceApp:
                 raise ValueError("Publish interval must be positive and finite")
             if self.machine and self.machine.pending:
                 raise FlowRejected("Retry pending events before changing the connection")
-            client = RestClient(self.fields["url"].get(), self.fields["admin"].get())
+            client = RestClient(self.fields["url"].get(), self.fields["admin"].get(),
+                                self.fields["device_key"].get())
             self.machine = FakeMachine(client, self.fields["device"].get())
             self.machine.on_state = lambda modules, budget, pending: self.states.put((modules, budget, pending))
             self.interval = interval

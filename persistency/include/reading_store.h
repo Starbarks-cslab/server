@@ -55,8 +55,11 @@ public:
     std::vector<common::User> listUsers() const;
 
     void createDevice(const common::Device& device);
+    void createDevice(const common::Device& device, const std::string& key);
     bool updateDevice(const common::Device& device);
-    std::optional<common::Device> updateDeviceName(const std::string& id, const std::string& name);
+    std::optional<common::Device> updateDeviceName(const std::string& id, const std::string& name,
+        const std::optional<std::string>& key = std::nullopt);
+    bool verifyDeviceKey(const std::string& id, const std::string& key) const;
     bool deleteDevice(const std::string& id);
     std::optional<common::Device> findDevice(const std::string& id) const;
     std::vector<common::Device> listDevices() const;
@@ -68,6 +71,9 @@ public:
     std::vector<common::Flavor> listFlavors() const;
 
     void createModule(const common::Module& module);
+    bool createAttachedModule(const std::string& device_id, const common::Module& module);
+    std::optional<common::Module> assignModuleFlavor(const std::string& device_id,
+        const std::string& module_id, const std::string& flavor_id);
     bool updateModule(const common::Module& module);
     std::optional<common::Module> updateModuleThresholds(const std::string& device_id,
         const std::string& module_id, std::int64_t lowstock_threshold, double sensor_tolerance,

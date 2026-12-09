@@ -54,6 +54,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(dispenser_common)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(sqlite_static STATIC external/sqlite/sqlite3.c)
 target_include_directories(sqlite_static PUBLIC external/sqlite)
 target_link_libraries(sqlite_static PUBLIC Threads::Threads ${CMAKE_DL_LIBS})

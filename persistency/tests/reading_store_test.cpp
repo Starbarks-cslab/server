@@ -12,6 +12,7 @@ namespace {
 using common::DeviceEvent;
 using common::EventType;
 using EventResult = ReadingStore::EventResult;
+constexpr char kTestDeviceKey[] = "demo-device-key-32-chars-0123456789";
 
 class ReadingStoreTest : public testing::Test {
 protected:
@@ -97,6 +98,8 @@ TEST_F(ReadingStoreTest, BootstrapResetsExistingDataAndSeedsUnknownStock) {
     EXPECT_TRUE(store.listWarningTransitions("d1").empty());
     EXPECT_TRUE(store.listAdminActions().empty());
     EXPECT_EQ(store.listDevices().size(), 1U);
+    EXPECT_TRUE(store.verifyDeviceKey("demo-dispenser", kTestDeviceKey));
+    EXPECT_FALSE(store.verifyDeviceKey("demo-dispenser", "incorrect-device-key-0123456789"));
     EXPECT_EQ(store.listFlavors().size(), 2U);
     const auto modules = store.listModules("demo-dispenser");
     ASSERT_EQ(modules.size(), 2U);
@@ -222,17 +225,42 @@ TEST_F(ReadingStoreTest, AppliesAnOutcomeOnceAndKeepsPeriodicWeightAuthoritative
     EXPECT_EQ(store.listEvents("d1").size(), 3U);
 }
 
-TEST_F(ReadingStoreTest, RejectsStaleWeightAndHidingStockWithAFlavorChange) {
+TEST_F(ReadingStoreTest, AllowsFlavorChangeWithNonzeroStockAndMarksItUncertain) {
     ReadingStore store(path);
     populate(store);
     store.createFlavor({"f2", "Other"});
     auto module = *store.findModule("m1");
     module.capsule_id = "f2";
-    EXPECT_THROW(store.updateModule(module), std::invalid_argument);
+
+    ASSERT_TRUE(store.updateModule(module));
+    const auto updated = store.findModule("m1");
+    ASSERT_TRUE(updated);
+    EXPECT_EQ(updated->capsule_id, "f2");
+    EXPECT_EQ(updated->stock_state, "uncertain");
+    EXPECT_EQ(updated->weight_grams, 100.0);
+}
+
+TEST_F(ReadingStoreTest, DeviceKeysCanBeRegisteredRotatedAndVerified) {
+    ReadingStore store(path);
+    const std::string first_key = "first-test-device-key-32-chars-0123456789";
+    const std::string next_key = "next-test-device-key-32-chars-0123456789";
+    store.createDevice({"d1", "Dispenser"}, first_key);
+    EXPECT_TRUE(store.verifyDeviceKey("d1", first_key));
+    EXPECT_FALSE(store.verifyDeviceKey("d1", "wrong-test-device-key-32-chars-0123456789"));
+
+    ASSERT_TRUE(store.updateDeviceName("d1", "Renamed", next_key));
+    EXPECT_FALSE(store.verifyDeviceKey("d1", first_key));
+    EXPECT_TRUE(store.verifyDeviceKey("d1", next_key));
+    EXPECT_FALSE(store.verifyDeviceKey("missing", next_key));
+}
+
+TEST_F(ReadingStoreTest, RejectsStaleWeightAndPreventsFlavorDeactivationWithStock) {
+    ReadingStore store(path);
+    populate(store);
+    auto module = *store.findModule("m1");
     auto flavor = *store.findFlavor("f1");
     flavor.is_active = false;
     EXPECT_THROW(store.updateFlavor(flavor), std::invalid_argument);
-    module.capsule_id = "f1";
     module.weight_observed_at = "2026-12-04T23:59:59Z";
     EXPECT_THROW(store.updateModule(module), std::invalid_argument);
     module.weight_observed_at = "2026-12-05T01:00:00+01:00";

@@ -15,21 +15,26 @@ class ApiError(RuntimeError):
 
 
 class RestClient:
-    def __init__(self, base_url: str, admin_card: str, timeout: float = 3):
+    def __init__(self, base_url: str, admin_card: str, device_key: str = "", timeout: float = 3):
         parsed = urlsplit(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.query or parsed.fragment:
             raise ValueError("Server URL must be an HTTP(S) API base URL without query/fragment")
         self.base_url = base_url.rstrip("/")
         self.admin_card = admin_card
+        self.device_key = device_key
         self.timeout = timeout
 
     def request(self, method: str, path: str, body: dict | None = None,
                 card: str | None = None) -> dict:
         try:
+            headers = {"Accept": "application/json"}
+            if not path.startswith("/realtime/devices/"):
+                headers["X-Card-Identifier"] = self.admin_card if card is None else card
+            if self.device_key:
+                headers["X-Device-Key"] = self.device_key
             response = requests.request(
                 method, self.base_url + path,
-                headers={"X-Card-Identifier": self.admin_card if card is None else card,
-                         "Accept": "application/json"},
+                headers=headers,
                 json=body, timeout=self.timeout,
             )
         except requests.RequestException as error:

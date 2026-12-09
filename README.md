@@ -30,7 +30,8 @@ Open `http://localhost:18080/docs` for swagger API documentation
 
 ## Authorization
 
-Clients must include the `X-Card-Identifier` header in their requests to grant access according to the user's permissions
+Admin and user operations use the `X-Card-Identifier` header. 
+Machine status updates and events require the registered device's `X-Device-Key`
 
 ## Tools
 

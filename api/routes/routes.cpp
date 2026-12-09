@@ -8,7 +8,33 @@
 #include <httplib.h>
 #include <spdlog/spdlog.h>
 
+#include <optional>
+#include <string>
+#include <string_view>
+
 namespace {
+
+std::optional<std::string> machineDeviceId(const httplib::Request& request) {
+    if (request.method != "GET" && request.method != "POST") return std::nullopt;
+    constexpr std::string_view prefix = "/api/v1/realtime/devices/";
+    if (!request.path.starts_with(prefix)) return std::nullopt;
+
+    const auto device_end = request.path.find('/', prefix.size());
+    if (device_end == std::string::npos || device_end == prefix.size()) return std::nullopt;
+    const auto endpoint = request.path.substr(device_end);
+    if (endpoint == "/status" || (request.method == "POST" && endpoint == "/events")) {
+        return request.path.substr(prefix.size(), device_end - prefix.size());
+    }
+    if (request.method == "POST" && endpoint.starts_with("/modules/")) {
+        const auto module_start = device_end + std::string_view("/modules/").size();
+        const auto module_end = request.path.find('/', module_start);
+        if (module_end != std::string::npos && module_end > module_start &&
+            request.path.substr(module_end) == "/status") {
+            return request.path.substr(prefix.size(), device_end - prefix.size());
+        }
+    }
+    return std::nullopt;
+}
 
 constexpr char kOpenApiDocument[] = R"json({
   "openapi": "3.0.3",
@@ -23,7 +49,8 @@ constexpr char kOpenApiDocument[] = R"json({
     { "name": "System", "description": "Health and service readiness." },
     { "name": "Users", "description": "User records, authentication identity, and capsule budgets." },
     { "name": "Devices", "description": "Device records, warnings, and module configuration." },
-    { "name": "Realtime", "description": "REST transport for device observations and immutable operation outcomes" }
+    { "name": "Realtime", "description": "REST transport for device observations and immutable operation outcomes" },
+    { "name": "Machines", "description": "Machine endpoints authenticated with a per-device key" }
   ],
   "components": {
     "securitySchemes": {
@@ -32,6 +59,12 @@ constexpr char kOpenApiDocument[] = R"json({
         "in": "header",
         "name": "X-Card-Identifier",
         "description": "Prototype card identifier authentication. Requires HTTPS; possession of an identifier permits impersonation."
+      },
+      "DeviceKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Device-Key",
+        "description": "Per-device key configured by an administrator. Requires HTTPS."
       }
     },
     "schemas": {
@@ -165,17 +198,27 @@ constexpr char kOpenApiDocument[] = R"json({
       "DeviceRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["deviceId", "name"],
+        "required": ["deviceId", "name", "deviceKey"],
         "properties": {
           "deviceId": { "type": "string", "minLength": 1 },
-          "name": { "type": "string", "minLength": 1 }
+          "name": { "type": "string", "minLength": 1 },
+          "deviceKey": {
+            "type": "string", "minLength": 32, "maxLength": 256, "writeOnly": true,
+            "description": "Admin-supplied machine key. Save it for the device; only a salted hash is stored."
+          }
         }
       },
       "UpdateDeviceRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": ["name"],
-        "properties": { "name": { "type": "string", "minLength": 1 } }
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "deviceKey": {
+            "type": "string", "minLength": 32, "maxLength": 256, "writeOnly": true,
+            "description": "Optional machine key rotation; save the new key for the device."
+          }
+        }
       },
       "ModuleThresholds": {
         "type": "object",
@@ -262,7 +305,7 @@ constexpr char kOpenApiDocument[] = R"json({
     },
     "responses": {
       "BadRequest": { "description": "The request is invalid or violates a resource constraint.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Unauthorized": { "description": "Authentication required or invalid card.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": { "description": "Authentication required or invalid card/device key.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Forbidden": { "description": "The caller lacks the required permission.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "NotFound": { "description": "Requested resource not found.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Conflict": { "description": "The resource conflicts with existing data or references.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -273,8 +316,8 @@ constexpr char kOpenApiDocument[] = R"json({
     "/api/v1/realtime/devices/{deviceId}/status": {
       "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
       "get": {
-        "summary": "Read device state and module configuration", "tags": ["Realtime"],
-        "security": [{ "CardIdentifier": [] }],
+        "summary": "Read device state and module configuration", "tags": ["Realtime", "Machines"],
+        "security": [{ "DeviceKey": [] }, { "CardIdentifier": [] }],
         "responses": {
           "200": { "description": "Latest persisted observations; stock is derived from module weight, not stored as a counter.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeSnapshot" } } } },
           "401": { "$ref": "#/components/responses/Unauthorized" },
@@ -284,15 +327,14 @@ constexpr char kOpenApiDocument[] = R"json({
         }
       },
       "post": {
-        "summary": "Publish main controller status", "tags": ["Realtime"],
+        "summary": "Publish main controller status", "tags": ["Realtime", "Machines"],
         "description": "Requires a registered device and matching dispenserId. Only strictly newer observations are applied. A main fault disables service; none enables it.",
-        "security": [{ "CardIdentifier": [] }],
+        "security": [{ "DeviceKey": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MainStatus" } } } },
         "responses": {
           "200": { "description": "Applied or stale observation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "500": { "$ref": "#/components/responses/InternalError" }
         }
@@ -301,15 +343,14 @@ constexpr char kOpenApiDocument[] = R"json({
     "/api/v1/realtime/devices/{deviceId}/modules/{moduleId}/status": {
       "parameters": [{ "$ref": "#/components/parameters/DeviceId" }, { "$ref": "#/components/parameters/ModuleId" }],
       "post": {
-        "summary": "Publish module weight and health", "tags": ["Realtime"],
+        "summary": "Publish module weight and health", "tags": ["Realtime", "Machines"],
         "description": "IDs and flavor must match a registered attachment. Stock is floor(max(0, weightGrams - sensorTolerance) / unitWeight). Only observations newer than previous weights and operation events are applied; low-stock warnings are reconciled.",
-        "security": [{ "CardIdentifier": [] }],
+        "security": [{ "DeviceKey": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModuleStatus" } } } },
         "responses": {
           "200": { "description": "Applied or stale observation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
           "500": { "$ref": "#/components/responses/InternalError" }
         }
       }
@@ -317,15 +358,14 @@ constexpr char kOpenApiDocument[] = R"json({
     "/api/v1/realtime/devices/{deviceId}/events": {
       "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
       "post": {
-        "summary": "Report a confirmed machine operation", "tags": ["Realtime"],
+        "summary": "Report a confirmed machine operation", "tags": ["Realtime", "Machines"],
         "description": "The server does not authorize or command dispensing. Successful outcomes decrement the resolved user's budget once; failures never charge. Refill events never increment measured stock. Retries with identical event IDs/data are deduplicated; changed data is rejected. Publish a newer weight observation after the event.",
-        "security": [{ "CardIdentifier": [] }],
+        "security": [{ "DeviceKey": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OperationEvent" } } } },
         "responses": {
           "200": { "description": "Applied or duplicate event.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RealtimeResult" } } } },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
           "500": { "$ref": "#/components/responses/InternalError" }
         }
       }
@@ -498,6 +538,45 @@ constexpr char kOpenApiDocument[] = R"json({
         }
       }
     },
+    "/api/v1/flavors": {
+      "get": {
+        "summary": "List flavors", "tags": ["Devices"],
+        "responses": { "200": { "description": "Flavors returned." } }
+      },
+      "post": {
+        "summary": "Create a flavor (admin)", "tags": ["Devices"], "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["flavorId", "name"], "properties": { "flavorId": { "type": "string" }, "name": { "type": "string" } } } } } },
+        "responses": { "201": { "description": "Flavor created." }, "400": { "$ref": "#/components/responses/BadRequest" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/api/v1/flavors/{flavorId}": {
+      "parameters": [{ "name": "flavorId", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "put": {
+        "summary": "Update a flavor (admin)", "description": "A flavor cannot be deactivated while assigned modules have stock or uncertain inventory.", "tags": ["Devices"], "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["name", "isActive"], "properties": { "name": { "type": "string" }, "isActive": { "type": "boolean" } } } } } },
+        "responses": { "200": { "description": "Flavor updated." }, "400": { "$ref": "#/components/responses/BadRequest" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/api/v1/devices/{deviceId}/modules": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }],
+      "post": {
+        "summary": "Create and attach a module (admin)", "description": "Module IDs are globally unique and the flavor must be active.", "tags": ["Devices"], "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["moduleId", "flavorId", "unitWeight", "lowStockThreshold", "sensorTolerance", "verificationIntervalSeconds", "retryLimit"], "properties": {
+          "moduleId": { "type": "string" }, "flavorId": { "type": "string" }, "unitWeight": { "type": "number", "exclusiveMinimum": true, "minimum": 0 },
+          "lowStockThreshold": { "type": "integer", "minimum": 0 }, "sensorTolerance": { "type": "number", "minimum": 0 },
+          "verificationIntervalSeconds": { "type": "integer", "minimum": 1 }, "retryLimit": { "type": "integer", "minimum": 0 }
+        } } } } },
+        "responses": { "201": { "description": "Module created." }, "400": { "$ref": "#/components/responses/BadRequest" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/api/v1/devices/{deviceId}/modules/{moduleId}/flavor": {
+      "parameters": [{ "$ref": "#/components/parameters/DeviceId" }, { "$ref": "#/components/parameters/ModuleId" }],
+      "put": {
+        "summary": "Assign a flavor (admin)", "description": "Changing flavor marks stock uncertain until a newer observation.", "tags": ["Devices"], "security": [{ "CardIdentifier": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["flavorId"], "properties": { "flavorId": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Module returned." }, "400": { "$ref": "#/components/responses/BadRequest" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
     "/api/v1/devices": {
         "get": {
           "summary": "List devices (admin)",
@@ -511,7 +590,8 @@ constexpr char kOpenApiDocument[] = R"json({
           }
         },
         "post": {
-          "summary": "Create a device (admin)",
+          "summary": "Register a device and machine key (admin)",
+          "description": "The response never returns the key. Store the supplied deviceKey in the machine configuration.",
           "tags": ["Devices"],
           "security": [{ "CardIdentifier": [] }],
           "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceRequest" } } } },
@@ -540,7 +620,7 @@ constexpr char kOpenApiDocument[] = R"json({
           }
         },
         "put": {
-          "summary": "Update a device name (admin)",
+          "summary": "Update a device name or rotate its machine key (admin)",
           "tags": ["Devices"],
           "security": [{ "CardIdentifier": [] }],
           "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateDeviceRequest" } } } },
@@ -643,9 +723,46 @@ constexpr char kSwaggerUiPage[] = R"html(<!doctype html>
 void register_api_routes(httplib::Server& server, const auth::Authorizer& authorizer,
                          ReadingStore& store, std::chrono::steady_clock::time_point started_at,
                          std::function<void(const std::string&)> device_changed) {
-    server.set_pre_routing_handler([&authorizer](const httplib::Request& request, httplib::Response& response) {
+    server.set_pre_routing_handler([&authorizer, &store](const httplib::Request& request, httplib::Response& response) {
         
         if (request.path != "/api/v1" && !request.path.starts_with("/api/v1/")) {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+
+        if (request.method == "GET" && request.path == "/api/v1/flavors") {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+        if (const auto device_id = machineDeviceId(request)) {
+            bool valid_key = false;
+            if (request.get_header_value_count("X-Device-Key") == 1) {
+                try {
+                    valid_key = store.verifyDeviceKey(*device_id, request.get_header_value("X-Device-Key"));
+                } catch (const PersistenceError& error) {
+                    spdlog::error("Device authentication database failure (SQLite code {})", error.code());
+                    response.status = 500;
+                    response.set_content(nlohmann::json(common::api::ErrorResponse{"internal_error"}).dump(),
+                                         "application/json");
+                    return httplib::Server::HandlerResponse::Handled;
+                } catch (const std::runtime_error& error) {
+                    spdlog::error("Device key verification failed: {}", error.what());
+                    response.status = 500;
+                    response.set_content(nlohmann::json(common::api::ErrorResponse{"internal_error"}).dump(),
+                                         "application/json");
+                    return httplib::Server::HandlerResponse::Handled;
+                }
+            }
+            if (!valid_key) {
+                if (request.method == "GET") {
+                    return authorizer.authorize(request, response, auth::Permission::Admin)
+                        ? httplib::Server::HandlerResponse::Unhandled
+                        : httplib::Server::HandlerResponse::Handled;
+                }
+                response.status = 401;
+                response.set_content(
+                    nlohmann::json(common::api::ErrorResponse{"device_authentication_required"}).dump(),
+                    "application/json");
+                return httplib::Server::HandlerResponse::Handled;
+            }
             return httplib::Server::HandlerResponse::Unhandled;
         }
 

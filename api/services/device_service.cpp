@@ -22,6 +22,12 @@ void validateName(const std::string& name) {
     }
 }
 
+void validateDeviceKey(const std::string& key) {
+    if (key.size() < 32 || key.size() > 256 || key.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Device key must be 32 to 256 bytes with no NUL bytes");
+    }
+}
+
 common::api::DeviceResponse deviceResponse(const common::Device& device) {
     return {device.device_id, device.name};
 }
@@ -60,7 +66,8 @@ std::optional<common::api::DeviceResponse> DeviceService::get(const std::string&
 common::api::DeviceResponse DeviceService::create(const common::api::DeviceRequest& request) const {
     validateDeviceId(request.device_id);
     validateName(request.name);
-    store_.createDevice({request.device_id, request.name});
+    validateDeviceKey(request.device_key);
+    store_.createDevice({request.device_id, request.name}, request.device_key);
     spdlog::info("Created device {}", request.device_id);
     return {request.device_id, request.name};
 }
@@ -68,7 +75,8 @@ common::api::DeviceResponse DeviceService::create(const common::api::DeviceReque
 std::optional<common::api::DeviceResponse> DeviceService::update(
     const std::string& id, const common::api::UpdateDeviceRequest& request) const {
     validateName(request.name);
-    const auto device = store_.updateDeviceName(id, request.name);
+    if (request.device_key) validateDeviceKey(*request.device_key);
+    const auto device = store_.updateDeviceName(id, request.name, request.device_key);
     if (!device) {
         spdlog::debug("Cannot update missing device {}", id);
         return std::nullopt;
