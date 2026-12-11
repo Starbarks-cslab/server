@@ -15,3 +15,4 @@ Testing/
 DartConfiguration.tcl
 
 server_access*
+/tools/fakedevice/.device-key

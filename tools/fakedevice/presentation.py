@@ -27,7 +27,8 @@ class UiLogHandler(logging.Handler):
 
 
 class FakeDeviceApp:
-    def __init__(self, root: tk.Tk, base_url: str):
+    def __init__(self, root: tk.Tk, base_url: str, device_id: str = "virtual-device",
+                 admin_card: str = "DEMO-ADMIN-CARD", device_key: str = ""):
         self.root = root
         self.machine: FakeMachine | None = None
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -39,17 +40,17 @@ class FakeDeviceApp:
         self.closing = False
         self.next_publish = 0.0
         self.interval = STATUS_PUBLISHING_TIME
-        root.title("Fake Capsule Dispenser - REST test app")
+        root.title("Virtual Device - REST test app")
         root.geometry("980x740")
         root.protocol("WM_DELETE_WINDOW", self.close)
 
-        settings = ttk.LabelFrame(root, text="REST connection (registered test fixtures)", padding=10)
+        settings = ttk.LabelFrame(root, text="REST connection (separate virtual device)", padding=10)
         settings.pack(fill="x", padx=10, pady=8)
         self.fields: dict[str, tk.StringVar] = {}
         for index, (key, label, default) in enumerate([
-            ("url", "API URL", base_url), ("device", "Device ID", "demo-dispenser"),
-            ("device_key", "Machine key", ""),
-            ("admin", "Transport admin card", "DEMO-ADMIN-CARD"),
+            ("url", "API URL", base_url), ("device", "Device ID", device_id),
+            ("device_key", "Machine key", device_key),
+            ("admin", "Transport admin card", admin_card),
             ("interval", "Publish interval (s)", str(STATUS_PUBLISHING_TIME)),
             ("card", "User card / NFC keyboard input", "DEMO-USER-CARD"),
             ("invalid", "Invalid-card test input", "INVALID-CARD"),
