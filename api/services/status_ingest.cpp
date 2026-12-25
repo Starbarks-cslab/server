@@ -55,9 +55,19 @@ std::optional<std::string> ingest_mqtt_status(const DeviceService& service, std:
             return result->result == "applied" ? std::optional(levels[0]) : std::nullopt;
         }
         if (levels.size() == 4 && levels[1] == "modules" && levels[3] == "status") {
-            const auto status = nlohmann::json::parse(payload).get<common::ModuleStatus>();
+            auto body = nlohmann::json::parse(payload);
+            // A main controller marks the readings it forwards for a module with "via".
+            // The field is transport information, not part of the module status itself.
+            std::string origin = "the module";
+            if (const auto via = body.find("via"); via != body.end()) {
+                origin = via->get<std::string>();
+                body.erase(via);
+            }
+            const auto status = body.get<common::ModuleStatus>();
             const auto result = service.reportModuleStatus(levels[0], levels[2], status);
-            return result.result == "applied" ? std::optional(levels[0]) : std::nullopt;
+            if (result.result != "applied") return std::nullopt;
+            spdlog::debug("Module {} status at {} received over MQTT from {}", levels[2], status.timestamp, origin);
+            return levels[0];
         }
     } catch (const std::exception& error) {
         warn_dropped(topic, error.what());

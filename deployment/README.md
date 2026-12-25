@@ -45,6 +45,9 @@ Controllers report status on `capsule-dispenser/v1/<deviceId>/main/status` and
 both to the local broker and the API applies them exactly as the realtime REST
 status routes do, which remain available. On the shared broker the server
 account needs read access to both topics and the controllers write access.
+A main controller forwarding a reading it received from a module over BLE adds
+`"via":"main"`; the module's own reading has no such field. Whichever copy
+arrives first is applied and the API log names its origin.
 A message that is malformed, or names a device or module that is not
 registered, is logged once and dropped.
 

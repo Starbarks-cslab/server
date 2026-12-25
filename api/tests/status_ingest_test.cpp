@@ -33,6 +33,14 @@ TEST_F(StatusIngest, AppliesModuleStatusOnceAndReportsTheDevice) {
     EXPECT_EQ(ingest_mqtt_status(service_, module_topic, status), std::nullopt);
 }
 
+TEST_F(StatusIngest, AcceptsReadingsForwardedByTheMainController) {
+    auto status = module_status("2026-12-25T10:00:00Z", 42.5);
+    status.insert(status.size() - 1, R"(,"via":"main")");
+
+    EXPECT_EQ(ingest_mqtt_status(service_, module_topic, status), "demo-dispenser");
+    EXPECT_EQ(store_.findModule("demo-module-espresso")->weight_grams, 42.5);
+}
+
 TEST_F(StatusIngest, AppliesMainStatus) {
     const char status[] =
         R"({"dispenserId":"demo-dispenser","timestamp":"2026-12-25T10:00:00Z","connection":"primary","fault":"none"})";
