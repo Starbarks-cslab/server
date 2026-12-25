@@ -31,8 +31,8 @@ The browser needs Tailscale but no local development environment:
 | Shared, start only | Existing Docker container `mosquitto` | 1883 |
 
 The bridge forwards only server status, heartbeat and device changes to the
-shared broker. It imports controller presence in the opposite direction.
-The browser receives these four topics read-only over WSS, not the shared
+shared broker. It imports controller presence and each controller's peripheral report in the opposite direction.
+The browser receives these topics read-only over WSS, not the shared
 MQTT password. The local TCP publisher trusts processes on this Pi.
 The API still requires an administrator card. Tailscale Serve, SSH, the shared
 broker and existing Funnel routes are independent; stopping the API also stops

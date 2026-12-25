@@ -2,3 +2,4 @@ topic read capsule-dispenser/v1/server/status
 topic read capsule-dispenser/v1/server/heartbeat
 topic read capsule-dispenser/v1/server/devices/changed
 topic read capsule-dispenser/v1/controllers/online
+topic read capsule-dispenser/v1/controllers/+/peripherals
