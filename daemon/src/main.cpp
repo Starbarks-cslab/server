@@ -7,6 +7,8 @@
 #include "mqtt_publisher.h"
 #include "status_publisher.h"
 #include "device_change_publisher.h"
+#include "device_service.h"
+#include "status_ingest.h"
 
 #include <httplib.h>
 
@@ -83,6 +85,18 @@ int main(int argc, char** argv) {
             status = std::make_unique<StatusPublisher>(*mqtt, store, config.port,
                 std::chrono::seconds(config.mqtt.heartbeat_seconds), started_at);
             changes = std::make_unique<DeviceChangePublisher>(*mqtt);
+
+            // Controllers report their status over MQTT. The handler owns what it uses
+            // because it runs on the MQTT thread until `mqtt` is destroyed.
+            const auto apply_status = [service = DeviceService(store), notifier = DeviceChangePublisher(*mqtt)](
+                                          const std::string& topic, const std::string& payload) mutable {
+                const auto changed = ingest_mqtt_status(service, topic, payload);
+                if (changed && !notifier.publish(*changed)) {
+                    spdlog::warn("MQTT device change for {} could not be queued", *changed);
+                }
+            };
+            mqtt->subscribe(std::string(main_status_filter), 1, apply_status);
+            mqtt->subscribe(std::string(module_status_filter), 1, apply_status);
         }
         httplib::Server server;
         register_api_routes(server, authorizer, store, started_at, [&changes](const std::string& id) {

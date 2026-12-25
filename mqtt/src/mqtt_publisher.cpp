@@ -37,6 +37,7 @@ MqttPublisher::MqttPublisher(ServerConfig::MqttSettings config)
     }
     mosquitto_connect_callback_set(m_client, &MqttPublisher::on_connect);
     mosquitto_disconnect_callback_set(m_client, &MqttPublisher::on_disconnect);
+    mosquitto_message_callback_set(m_client, &MqttPublisher::on_message);
 
     const int will_result = mosquitto_will_set(m_client, m_status_topic.c_str(),
         static_cast<int>(sizeof(offline_payload) - 1), offline_payload, 1, true);
@@ -67,6 +68,35 @@ bool MqttPublisher::publish(std::string topic, std::string payload, int qos, boo
     return true;
 }
 
+void MqttPublisher::subscribe(std::string filter, int qos, MessageHandler handler) {
+    {
+        std::lock_guard lock(m_subscription_mutex);
+        m_subscriptions.push_back({std::move(filter), qos, std::move(handler)});
+    }
+    m_subscribe_needed = true;
+}
+
+void MqttPublisher::on_message(mosquitto*, void* self, const mosquitto_message* message) {
+    auto* publisher = static_cast<MqttPublisher*>(self);
+    if (message->topic == nullptr) return;
+
+    std::vector<MessageHandler> handlers;
+    {
+        std::lock_guard lock(publisher->m_subscription_mutex);
+        for (const auto& subscription : publisher->m_subscriptions) {
+            bool matches = false;
+            if (mosquitto_topic_matches_sub(subscription.filter.c_str(), message->topic, &matches) == MOSQ_ERR_SUCCESS &&
+                matches) {
+                handlers.push_back(subscription.handler);
+            }
+        }
+    }
+    const std::string topic = message->topic;
+    const std::string payload(static_cast<const char*>(message->payload),
+                              message->payload ? static_cast<std::size_t>(message->payloadlen) : 0);
+    for (const auto& handler : handlers) handler(topic, payload);
+}
+
 void MqttPublisher::on_connect(mosquitto* client, void* self, int rc) {
     auto* publisher = static_cast<MqttPublisher*>(self);
     if (rc != 0) {
@@ -76,6 +106,7 @@ void MqttPublisher::on_connect(mosquitto* client, void* self, int rc) {
         return;
     }
     publisher->m_connected = true;
+    publisher->m_subscribe_needed = true;  // a clean session forgets subscriptions
     const int result = publish_text(client, publisher->m_status_topic, online_payload, 1, true);
     if (result != MOSQ_ERR_SUCCESS) {
         spdlog::warn("Could not publish MQTT online status: {}", mosquitto_strerror(result));
@@ -152,6 +183,7 @@ void MqttPublisher::run() {
 
         if (m_connected) {
             reported_unreachable = false;
+            subscribe_pending();
             publish_pending_messages();
         }
     }
@@ -161,6 +193,24 @@ void MqttPublisher::run() {
     }
     if (session) {
         shutdown_session();
+    }
+}
+
+void MqttPublisher::subscribe_pending() {
+    if (!m_subscribe_needed.exchange(false)) return;
+
+    std::vector<std::pair<std::string, int>> filters;
+    {
+        std::lock_guard lock(m_subscription_mutex);
+        for (const auto& subscription : m_subscriptions) filters.emplace_back(subscription.filter, subscription.qos);
+    }
+    for (const auto& [filter, qos] : filters) {
+        const int rc = mosquitto_subscribe(m_client, nullptr, filter.c_str(), qos);
+        if (rc != MOSQ_ERR_SUCCESS) {
+            spdlog::warn("MQTT subscription to {} failed: {}", filter, mosquitto_strerror(rc));
+        } else {
+            spdlog::info("MQTT subscribed to {}", filter);
+        }
     }
 }
 

@@ -38,6 +38,16 @@ The API still requires an administrator card. Tailscale Serve, SSH, the shared
 broker and existing Funnel routes are independent; stopping the API also stops
 responses to controllers using those API routes.
 
+## Controller status over MQTT
+
+Controllers report status on `capsule-dispenser/v1/<deviceId>/main/status` and
+`capsule-dispenser/v1/<deviceId>/modules/<moduleId>/status`. The bridge forwards
+both to the local broker and the API applies them exactly as the realtime REST
+status routes do, which remain available. On the shared broker the server
+account needs read access to both topics and the controllers write access.
+A message that is malformed, or names a device or module that is not
+registered, is logged once and dropped.
+
 ## Controller presence on the shared broker
 
 The shared Mosquitto 2.1.4 container loads `controller-presence.c` as a plugin.
