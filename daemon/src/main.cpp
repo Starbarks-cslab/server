@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
             }
         });
         spdlog::info("Starting REST API on port {}", config.port);
-        if (!server.bind_to_port("0.0.0.0", config.port)) {
+        if (!server.bind_to_port(config.bind_address, config.port)) {
             throw std::runtime_error("Failed to listen on port " + std::to_string(config.port));
         }
 

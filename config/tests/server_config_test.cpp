@@ -25,7 +25,14 @@ TEST(ServerConfig, LoadsDatabasePathAndPort) {
 
     EXPECT_EQ(config.database_path, "users.sqlite3");
     EXPECT_EQ(config.port, 18080);
+    EXPECT_EQ(config.bind_address, "0.0.0.0");
     EXPECT_FALSE(config.bootstrap);
+}
+
+TEST(ServerConfig, AllowsLoopbackBinding) {
+    const auto path = write_ini("loopback.ini", "users.sqlite3", "18080");
+    std::ofstream(path, std::ios::app) << "bind_address = 127.0.0.1\n";
+    EXPECT_EQ(load_server_config(path).bind_address, "127.0.0.1");
 }
 
 TEST(ServerConfig, ReadsAndValidatesBootstrapFlag) {

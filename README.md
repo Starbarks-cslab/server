@@ -42,3 +42,9 @@ The Fake Device Tool simulates a capsule dispenser device for testing purposes. 
 ```sh
 /usr/bin/python3 -m tools.fakedevice.fake_device
 ```
+
+## Managed Raspberry Pi
+
+See [deployment](deployment/README.md) for the shared Pi installation, release
+versions, private dashboard and service controls. The optional `[server]`
+`bind_address` defaults to `0.0.0.0`; the managed API uses `127.0.0.1`.

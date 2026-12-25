@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+env_file=${CREDENTIALS_DIRECTORY:?Missing systemd credentials}/dispenser-broker.env
+password=''
+while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == MQTT_PASSWORD=* ]] || continue
+    password=${line#MQTT_PASSWORD=}
+    password=${password%$'\r'}
+    if [[ $password == \"*\" || $password == \'*\' ]]; then
+        password=${password:1:${#password}-2}
+    fi
+done < "$env_file"
+if [[ -z $password || $password =~ [[:space:]] ]]; then
+    echo "Invalid or missing MQTT_PASSWORD in the broker service credential" >&2
+    exit 1
+fi
+# Mosquitto requires a regular file. systemd removes this private directory on stop.
+umask 077
+config=${RUNTIME_DIRECTORY:?Missing systemd runtime directory}/bridge.conf
+cat bridge.conf > "$config"
+printf '\nremote_password %s\n' "$password" >> "$config"
+exec ./usr/sbin/mosquitto -c "$config"

@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+[[ $PWD == /srv/dispenser/managed/server/deployment ]] || { echo "Unexpected clone path" >&2; exit 1; }
+getent group team >/dev/null
+sudo -v
+if ! id dispenser-app >/dev/null 2>&1; then
+    sudo useradd --system --create-home --user-group --shell /usr/sbin/nologin dispenser-app
+fi
+sudo mkdir -p local
+sudo chown -R dispenser-app:dispenser-app /srv/dispenser/managed/server
+sudo chmod 700 local
+sudo chmod 755 manage build smoke ensure-broker
+manager="user@$(id -u dispenser-app).service"
+sudo test -s /srv/dispenser/broker/server.env || { echo "Missing broker server.env" >&2; exit 1; }
+if sudo systemctl is-active --quiet "$manager"; then
+    status=$(./manage status)
+    if grep -Eq '^ActiveState=(active|activating|reloading)' <<< "$status"; then
+        echo "Stop the managed stack before changing its credential registration" >&2
+        exit 1
+    fi
+fi
+sudo mkdir -p "/etc/systemd/system/$manager.d"
+printf '%s\n' '[Service]' 'LoadCredential=dispenser-broker.env:/srv/dispenser/broker/server.env' \
+    'ExecStartPre=/usr/bin/install -m 0600 ${CREDENTIALS_DIRECTORY}/dispenser-broker.env /run/user/%i/dispenser-broker.env' |
+    sudo tee "/etc/systemd/system/$manager.d/dispenser-broker.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo loginctl enable-linger dispenser-app
+sudo systemctl restart "$manager"
+rule=$(mktemp)
+trap 'rm -f "$rule"' EXIT
+printf '%%team ALL=(dispenser-app) NOPASSWD: %s/manage\n' "$PWD" > "$rule"
+printf '%s\n' 'dispenser-app ALL=(root) NOPASSWD: /usr/bin/docker inspect -f {{.State.Status}} mosquitto, /usr/bin/docker start mosquitto' >> "$rule"
+sudo visudo -cf "$rule"
+sudo install -m 0440 -o root -g root "$rule" /etc/sudoers.d/dispenser-app
+./manage register
+./manage status

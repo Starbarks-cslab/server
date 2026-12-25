@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+
+# The lingering user manager can start before the system Docker daemon.
+for ((attempt=0; attempt<30; attempt++)); do
+    if systemctl is-active --quiet docker.service; then break; fi
+    sleep 1
+done
+systemctl is-active --quiet docker.service || { echo "Docker service is unavailable" >&2; exit 1; }
+state=$(sudo -n /usr/bin/docker inspect -f '{{.State.Status}}' mosquitto)
+if [[ $state != running ]]; then
+    echo "Starting shared Mosquitto container (was $state)"
+    sudo -n /usr/bin/docker start mosquitto
+fi
+for ((attempt=0; attempt<15; attempt++)); do
+    if (exec 3<>/dev/tcp/127.0.0.1/1883) 2>/dev/null; then
+        echo "Shared Mosquitto is listening on 127.0.0.1:1883"
+        exit 0
+    fi
+    sleep 1
+done
+echo "Mosquitto did not become ready on 127.0.0.1:1883" >&2
+exit 1

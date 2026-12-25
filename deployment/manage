@@ -1,0 +1,143 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+if [[ $(id -un) != dispenser-app ]]; then
+    exec sudo -H -u dispenser-app -- "$PWD/manage" "$@"
+fi
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+umask 077
+state=$PWD/local
+target=dispenser.target
+units=(dispenser-{bridge,api,web}.service)
+ctl=(systemctl --user)
+host=pi5-lab00.tail2247b2.ts.net
+mkdir -p "$state"/{data,backups,releases}
+
+fail() { echo "$*" >&2; exit 1; }
+
+status() {
+    echo "Private: https://$host:9443/  /docs  /api/  /mqtt"
+    local broker
+    broker=$(sudo -n /usr/bin/docker inspect -f '{{.State.Status}}' mosquitto) || broker=unknown
+    echo "Shared MQTT (start only): mosquitto 127.0.0.1:1883 [$broker]"
+    echo "External: Tailscale"
+    tailscale version | head -1
+    echo "Owned (loopback): API 18080, Nginx 18081, MQTT 11883, WebSockets 19001"
+    "${ctl[@]}" show "$target" "${units[@]}" -p Id -p ActiveState -p UnitFileState -p MainPID
+    echo "Server checkout: $(git -C .. rev-parse HEAD)"
+    if [[ ! -L $state/current ]]; then echo "No installed release"; return; fi
+    local release pid unit exe
+    release=$(realpath "$state/current")
+    echo "Installed: $release"
+    cat "$release/versions"
+    for unit in "${units[@]}"; do
+        pid=$("${ctl[@]}" show -p MainPID --value "$unit")
+        if [[ $pid != 0 ]]; then
+            exe=$(readlink "/proc/$pid/exe" || echo unknown)
+            echo "$unit running: $exe"
+            [[ $exe == "$release/"* ]] || echo "WARNING: running release differs or is unknown"
+        fi
+    done
+    if "${ctl[@]}" is-active --quiet dispenser-web.service; then
+        echo "Served dashboard:"
+        if ! curl -fsS --max-time 3 http://127.0.0.1:18081/release.txt | tee /dev/stderr | cmp - "$release/dist/release.txt"; then
+            echo "WARNING: served dashboard differs or is unavailable"
+        fi
+    fi
+    if ! grep -Fxq "server $(git -C .. rev-parse HEAD)" "$release/versions" || ! git -C .. diff --quiet HEAD; then
+        echo "WARNING: checkout differs from installed commit or has local changes"
+    fi
+}
+
+check() {
+    local base=http://127.0.0.1:18081
+    curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 3 "$base/health" >/dev/null || return 1
+    for path in / /docs /openapi.json; do
+        curl -fsS --max-time 3 "$base$path" >/dev/null || return 1
+    done
+    curl -fsS "$base/release.txt" | cmp - "$state/current/dist/release.txt" || return 1
+    mosquitto_sub -h 127.0.0.1 -p 11883 -t capsule-dispenser/v1/server/heartbeat -C 1 -W 25 -R >/dev/null
+}
+
+start() {
+    [[ -s $state/data/users.sqlite3 ]] || fail "Import the SQLite backup first"
+    [[ -s $state/current/bridge.conf ]] || fail "Run ./manage update first"
+    if ! "${ctl[@]}" is-active --quiet "$target" && [[ -n $(ss -H -ltn 'sport = :18080') ]]; then
+        fail "Port 18080 is already in use; coordinate the API handover first"
+    fi
+    echo "Ensuring shared Mosquitto is running; starting bridge, API and web; enabling at boot"
+    "${ctl[@]}" start "$target" "${units[@]}"
+    "${ctl[@]}" enable "$target"
+    check || fail "Health check failed; inspect ./manage logs"
+    status
+}
+
+activate() {
+    ln -sfn "$1" "$state/next"
+    mv -Tf "$state/next" "$state/current"
+}
+
+update() {
+    local release old='' backup='' running=false
+    git -C .. pull --ff-only
+    git -C .. submodule update --init --recursive
+    if [[ ! -d $state/dashboard ]]; then
+        git clone https://github.com/Starbarks-cslab/dashboard.git "$state/dashboard"
+    fi
+    git -C "$state/dashboard" pull --ff-only
+    release=$(mktemp -d "$state/releases/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    ./build "$release" "$host"
+    cat "$release/versions"
+    if [[ -L $state/current ]]; then old=$(realpath "$state/current"); fi
+    if "${ctl[@]}" is-active --quiet "$target"; then
+        [[ -n $old ]] || fail "Running target has no release"
+        running=true
+        "${ctl[@]}" stop "$target"
+    fi
+    if [[ -s $state/data/users.sqlite3 ]]; then
+        backup=$state/backups/${release##*/}.sqlite3
+        if ! sqlite3 "$state/data/users.sqlite3" ".backup '$backup'" ||
+            [[ $(sqlite3 "$backup" 'PRAGMA integrity_check') != ok ]]; then
+            if $running; then "${ctl[@]}" start "$target"; fi
+            fail "SQLite backup failed"
+        fi
+        echo "Database backup: $backup"
+    fi
+    activate "$release"
+    if $running; then
+        if ! "${ctl[@]}" start "$target" || ! check; then
+            echo "Release unhealthy; reverting to $old" >&2
+            "${ctl[@]}" stop "$target"
+            activate "$old"
+            if [[ -n $backup ]]; then sqlite3 "$state/data/users.sqlite3" ".restore '$backup'"; fi
+            "${ctl[@]}" start "$target"
+            check || fail "Rollback health check failed"
+            fail "Update reverted"
+        fi
+    fi
+    status
+}
+
+case ${1:-status} in
+    logs) exec journalctl --user -n 100 -f -u 'dispenser-*.service' ;;
+    status) status ;;
+    start|stop|update|register)
+        exec 9>"$state/manage.lock"
+        flock -n 9 || fail "Another management command is active"
+        case $1 in
+            register)
+                dir=$HOME/.config/systemd/user
+                mkdir -p "$dir"
+                for unit in "$target" dispenser-broker.service "${units[@]}"; do
+                    sed "s|@DIR@|$PWD|g" "$unit" > "$dir/$unit"
+                done
+                "${ctl[@]}" daemon-reload ;;
+            stop)
+                echo "Stopping API, web and bridge and disabling startup at boot; leaving shared Mosquitto running"
+                "${ctl[@]}" disable --now "$target" ;;
+            start) start ;;
+            update) update ;;
+        esac ;;
+    *) fail "Usage: ./manage {register|update|start|stop|status|logs}" ;;
+esac

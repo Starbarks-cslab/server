@@ -1,0 +1,7 @@
+[Unit]
+Description=Capsule dispenser (private web, API and MQTT bridge)
+Requires=dispenser-broker.service
+Wants=dispenser-api.service dispenser-web.service dispenser-bridge.service
+
+[Install]
+WantedBy=default.target

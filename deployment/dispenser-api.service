@@ -1,0 +1,14 @@
+[Unit]
+Description=Capsule dispenser REST API
+PartOf=dispenser.target
+Requires=dispenser-broker.service
+After=dispenser-bridge.service
+
+[Service]
+WorkingDirectory=@DIR@/local/data
+Environment=LD_LIBRARY_PATH=@DIR@/local/current
+ExecStart=@DIR@/local/current/auth_server --config @DIR@/local/current/api.ini
+ExecStartPre=/usr/bin/test -s users.sqlite3
+Restart=on-failure
+NoNewPrivileges=true
+UMask=0077

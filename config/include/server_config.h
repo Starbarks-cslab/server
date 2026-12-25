@@ -17,6 +17,7 @@ struct ServerConfig {
     std::string database_path;
     ///< Port on which the server listens.
     uint16_t port;
+    std::string bind_address = "0.0.0.0";
     ///< Reset and seed the database at startup.
     bool bootstrap = false;
     MqttSettings mqtt;

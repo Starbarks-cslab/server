@@ -1,0 +1,15 @@
+[Unit]
+Description=Capsule dispenser MQTT bridge
+PartOf=dispenser.target
+Requires=dispenser-broker.service
+
+[Service]
+WorkingDirectory=@DIR@/local/current
+Environment=LD_LIBRARY_PATH=@DIR@/local/current/usr/lib/aarch64-linux-gnu
+LoadCredential=dispenser-broker.env:%t/dispenser-broker.env
+RuntimeDirectory=dispenser-bridge
+RuntimeDirectoryMode=0700
+ExecStart=/bin/bash @DIR@/local/current/run-bridge
+Restart=on-failure
+NoNewPrivileges=true
+UMask=0077

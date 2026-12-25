@@ -1,0 +1,8 @@
+[Unit]
+Description=Ensure the shared Mosquitto container is running
+Before=dispenser-bridge.service dispenser-api.service dispenser-web.service
+
+[Service]
+Type=oneshot
+ExecStart=@DIR@/ensure-broker
+TimeoutStartSec=60

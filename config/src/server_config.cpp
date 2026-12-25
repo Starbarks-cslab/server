@@ -23,6 +23,12 @@ ServerConfig load_server_config(const std::string& path) {
         throw std::invalid_argument("[server] port must be between 1 and 65535");
     }
     config.port = static_cast<std::uint16_t>(port);
+    if (reader.has("server", "bind_address")) {
+        config.bind_address = reader.get("server", "bind_address");
+        if (config.bind_address.empty()) {
+            throw std::invalid_argument("[server] bind_address must not be empty");
+        }
+    }
 
     auto& mqtt = config.mqtt;
     if (reader.has("mqtt", "enabled")) mqtt.enabled = reader.get_bool("mqtt", "enabled");

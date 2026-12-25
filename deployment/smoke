@@ -1,0 +1,63 @@
+#!/bin/bash
+set -euo pipefail
+# Exercise a staged release with disposable data, isolated from the device broker.
+cd "$(dirname "$(realpath "$0")")"
+release=$(realpath "${1:?Expected release directory}")
+work=$(mktemp -d "$PWD/local/smoke.XXXXXX")
+children=()
+cleanup() {
+    for pid in "${children[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then kill "$pid"; fi
+    done
+    wait
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+cd "$work"
+for port in 29880 29881 29883 29884 29001; do
+    [[ -z $(ss -H -ltn "sport = :$port") ]] || { echo "Test port $port busy"; exit 1; }
+done
+ln -s "$release/dist" dist
+cp "$release/browser.acl" .
+sed -e 's/18080/29880/g' -e 's/18081/29881/g' -e 's/19001/29001/g' "$release/nginx.conf" > nginx.conf
+sed -e 's/18080/29880/g' -e 's/11883/29883/g' "$release/api.ini" > api.ini
+sed -e 's/11883/29883/g' -e 's/19001/29001/g' -e 's/:1883/:29884/' "$release/bridge.conf" > bridge.conf
+ln -s "$release/usr" usr
+printf 'MQTT_PASSWORD=smoke-only\n' > dispenser-broker.env
+printf 'listener 29884 127.0.0.1\nallow_anonymous false\npassword_file passwd\n' > upstream.conf
+libs=$release/usr/lib/aarch64-linux-gnu
+LD_LIBRARY_PATH="$libs" usr/bin/mosquitto_passwd -b -c passwd server smoke-only
+LD_LIBRARY_PATH="$libs" usr/sbin/mosquitto -c upstream.conf &
+children+=("$!")
+sleep 1
+mkdir runtime
+CREDENTIALS_DIRECTORY=$PWD RUNTIME_DIRECTORY=$PWD/runtime LD_LIBRARY_PATH="$libs" bash "$release/run-bridge" &
+children+=("$!")
+sleep 1
+LD_LIBRARY_PATH="$release" "$release/auth_server" --config api.ini &
+children+=("$!")
+"$release/usr/sbin/nginx" -p "$PWD/" -c nginx.conf -e stderr &
+children+=("$!")
+sleep 2
+for pid in "${children[@]}"; do kill -0 "$pid"; done
+for path in / /docs /openapi.json /health; do
+    curl -fsS "http://127.0.0.1:29881$path" >/dev/null
+done
+curl -fsS http://127.0.0.1:29881/release.txt | cmp - dist/release.txt
+mosquitto_sub -h 127.0.0.1 -p 29884 -u server -P smoke-only -t capsule-dispenser/v1/server/heartbeat -W 25 -C 1 >/dev/null
+cd ../dashboard
+node <<'JS'
+const mqtt = require('mqtt')
+const client = mqtt.connect('ws://127.0.0.1:29881/mqtt', {
+  wsOptions: { origin: 'https://pi5-lab00.tail2247b2.ts.net:9443' },
+  reconnectPeriod: 0
+})
+const timeout = setTimeout(() => { throw Error('No WebSocket heartbeat') }, 25000)
+client.on('error', err => { throw err })
+client.on('connect', () => client.subscribe('capsule-dispenser/v1/server/heartbeat'))
+client.on('message', () => {
+  clearTimeout(timeout)
+  client.end()
+  console.log('WebSocket heartbeat received')
+})
+JS

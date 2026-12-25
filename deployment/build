@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+release=${1:?Expected an empty release directory}
+host=${2:?Expected a Tailscale hostname}
+state=$PWD/local
+build=$state/build
+umask 077
+cmake -S .. -B "$build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build "$build" -j2
+ctest --test-dir "$build" --output-on-failure
+cp "$build/bin/auth_server" "$release/"
+cp -L "$build/external/mosquitto/lib/libmosquitto.so.1" "$release/"
+if LD_LIBRARY_PATH="$release" ldd "$release/auth_server" | grep -E "not found|$build/"; then
+    echo "API depends on mutable build libraries" >&2
+    exit 1
+fi
+(
+    cd "$state/dashboard"
+    npm ci --no-audit --no-fund
+    npm test
+    VITE_MQTT_URL="wss://$host:9443/mqtt" npm run build -- --outDir "$release/dist"
+)
+cp api.ini bridge.conf browser.acl run-bridge "$release/"
+sed "s/@HOST@/$host/g" nginx.conf > "$release/nginx.conf"
+(
+    cd "$release"
+    apt-get download nginx mosquitto libdlt2 libwebsockets19t64
+    for package in *.deb; do
+        dpkg-deb -x "$package" .
+        dpkg-deb -W "$package" >> packages
+        rm "$package"
+    done
+    usr/sbin/nginx -t -p "$PWD/" -c nginx.conf -e stderr
+    if LD_LIBRARY_PATH=$PWD/usr/lib/aarch64-linux-gnu ldd usr/sbin/mosquitto | grep 'not found'; then
+        exit 1
+    fi
+)
+{
+    echo "release ${release##*/}"
+    echo "server $(git -C .. rev-parse HEAD)"
+    if ! git -C .. diff --quiet HEAD; then
+        git -C .. diff HEAD | sha256sum | awk '{print "local patch SHA256", $1}'
+    fi
+    echo "dashboard $(git -C "$state/dashboard" rev-parse HEAD)"
+    echo "common $(git -C "$build/_deps/dispenser_common-src" rev-parse HEAD)"
+    git -C .. submodule status --recursive
+    cat "$release/packages"
+    sha256sum "$release/auth_server"
+} > "$release/versions"
+grep -E '^(release|dashboard) ' "$release/versions" > "$release/dist/release.txt"

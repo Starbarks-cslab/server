@@ -1,0 +1,12 @@
+[Unit]
+Description=Capsule dispenser private web proxy
+PartOf=dispenser.target
+Requires=dispenser-broker.service
+After=dispenser-api.service
+
+[Service]
+WorkingDirectory=@DIR@/local/current
+ExecStart=@DIR@/local/current/usr/sbin/nginx -p ./ -c nginx.conf -e stderr
+Restart=on-failure
+NoNewPrivileges=true
+UMask=0077
