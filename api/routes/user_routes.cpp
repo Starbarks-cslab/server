@@ -89,6 +89,12 @@ void optionalResponse(httplib::Response& response, const std::optional<T>& resul
 void register_user_routes(httplib::Server& server, ReadingStore& store) {
     const UserService service(store);
 
+    server.Get("/api/v1/users/me", [service](const httplib::Request&, httplib::Response& response) {
+        handle(response, [&] {
+            response.set_header("Cache-Control", "no-store");
+            optionalResponse(response, service.get(auth::current_user(response).user_id));
+        });
+    });
     server.Get("/api/v1/users/me/budget", [service](const httplib::Request&, httplib::Response& response) {
         handle(response, [&] { 
             optionalResponse(response, service.budget(auth::current_user(response).user_id)); 

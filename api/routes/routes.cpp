@@ -507,6 +507,20 @@ constexpr char kOpenApiDocument[] = R"json({
         }
       }
     },
+    "/api/v1/users/me": {
+      "get": {
+        "summary": "Read the authenticated user's profile",
+        "tags": ["Users"],
+        "description": "Identity is derived from the badge, never from a query parameter.",
+        "security": [{ "CardIdentifier": [] }],
+        "responses": {
+          "200": { "description": "Own profile.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
     "/api/v1/users/me/budget": {
       "get": {
         "summary": "Read the authenticated user's budget",
@@ -766,10 +780,11 @@ void register_api_routes(httplib::Server& server, const auth::Authorizer& author
             return httplib::Server::HandlerResponse::Unhandled;
         }
 
-        const bool own_budget = request.method == "GET" && request.path == "/api/v1/users/me/budget";
+        const bool own_profile = request.method == "GET" &&
+            (request.path == "/api/v1/users/me" || request.path == "/api/v1/users/me/budget");
         const bool device_warnings = request.method == "GET" &&
             request.path.starts_with("/api/v1/devices/") && request.path.ends_with("/warnings");
-        const auto permission = own_budget || device_warnings ? auth::Permission::User : auth::Permission::Admin;
+        const auto permission = own_profile || device_warnings ? auth::Permission::User : auth::Permission::Admin;
         return authorizer.authorize(request, response, permission)
             ? httplib::Server::HandlerResponse::Unhandled
             : httplib::Server::HandlerResponse::Handled;
